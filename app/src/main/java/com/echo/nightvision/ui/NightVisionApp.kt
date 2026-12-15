@@ -704,10 +704,12 @@ private fun StatsCard(report: ProcessingReport, accent: Color) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Stat("高光比例", report.original.highlightPercent.toString() + "%", accent, Modifier.weight(1f))
-                Stat("噪声参考", report.original.residualReference?.let { String.format(java.util.Locale.getDefault(), "%.2f", it) } ?: "不可估计", accent, Modifier.weight(1f))
+                Stat("噪声参考", listOf(report.original.residualReference, report.processed.residualReference).joinToString(" → ") { value -> value?.let { String.format(java.util.Locale.getDefault(), "%.2f", it) } ?: "不可估计" }, accent, Modifier.weight(1f))
             }
             Text("原图亮度分布", color = Muted, fontSize = 10.sp)
             Histogram(report.original, accent)
+            Text("处理后亮度分布", color = Muted, fontSize = 10.sp)
+            Histogram(report.processed, accent)
             Text("噪声参考值为平坦区域残差估计，不等同于噪声真值。", color = Muted, fontSize = 10.sp)
         }
     }
