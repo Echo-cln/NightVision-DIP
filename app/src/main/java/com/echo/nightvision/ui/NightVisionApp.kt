@@ -429,6 +429,7 @@ private fun EditorScreen(
                 }
                 if (detailsExpanded) {
                     if (report != null) StatsCard(report, accent)
+                    if (mode == ProcessingMode.RESTORE) RestorationLabPanel(source, result, busy, accent)
                     QualityEvaluationCard(
                         referenceName = qualityReferenceName,
                         comparison = qualityComparison,
