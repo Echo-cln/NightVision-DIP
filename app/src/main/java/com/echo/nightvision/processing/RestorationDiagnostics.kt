@@ -15,6 +15,11 @@ data class ControlledMotionResult(
     val quality: QualityComparison, val length: Int, val angle: Float
 )
 
+data class ControlledIlluminationResult(
+    val reference: PixelImage, val degraded: PixelImage, val fixed: ProcessResult, val adaptive: ProcessResult,
+    val degradedMetrics: ImageQualityMetrics, val fixedMetrics: ImageQualityMetrics, val adaptiveMetrics: ImageQualityMetrics
+)
+
 /** Actual pixel measurements and reproducible experiments, independent of Android UI. */
 object RestorationDiagnostics {
     private const val SPECTRUM_SIZE = 128
@@ -138,5 +143,32 @@ object RestorationDiagnostics {
         return ControlledMotionResult(reference, degraded, restored,
             QualityComparison(ImageQualityEvaluator.evaluate(reference, degraded),
                 ImageQualityEvaluator.evaluate(reference, restored)), length, angle)
+    }
+
+    /**
+     * Controlled multiplicative illumination field, from 0.25 to 0.85 across x.
+     * Compare a frozen restoration preset against the existing adaptive pipeline.
+     * It is a scenario experiment, not evidence of universal superiority.
+     */
+    fun illuminationExperiment(source: PixelImage): ControlledIlluminationResult {
+        val reference = experimentReference(source)
+        val degraded = PixelImage(reference.width, reference.height, IntArray(reference.pixels.size) { i ->
+            val gain = .25 + .60 * (i % reference.width) / max(1, reference.width-1)
+            val pixel = reference.pixels[i]
+            val r = (((pixel ushr 16) and 255)*gain).roundToInt()
+            val g = (((pixel ushr 8) and 255)*gain).roundToInt()
+            val b = ((pixel and 255)*gain).roundToInt()
+            (pixel and -0x1000000) or (r shl 16) or (g shl 8) or b
+        })
+        val fixed = ImageProcessor.process(degraded, ProcessingMode.RESTORE, ProcessParameters(
+            auto=false, brightness=40f, contrast=14f, denoise=18f, saturation=106f,
+            shadows=18f, whiteBalance=true, homomorphicEnabled=true,
+            homomorphicHigh=1.1f, homomorphicStrength=50f
+        ))
+        val adaptive = ImageProcessor.process(degraded,ProcessingMode.RESTORE,ProcessParameters())
+        return ControlledIlluminationResult(reference,degraded,fixed,adaptive,
+            ImageQualityEvaluator.evaluate(reference,degraded),
+            ImageQualityEvaluator.evaluate(reference,fixed.image),
+            ImageQualityEvaluator.evaluate(reference,adaptive.image))
     }
 }
