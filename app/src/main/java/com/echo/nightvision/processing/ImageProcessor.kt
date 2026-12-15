@@ -75,7 +75,12 @@ data class ProcessParameters(
     val claheTiles: Int = 8,
     val whiteBalance: Boolean = false,
     val hslAdjustments: List<HslAdjustment> = defaultHslAdjustments(),
-    val toneCurve: ToneCurve = ToneCurve()
+    val toneCurve: ToneCurve = ToneCurve(),
+    val homomorphicEnabled: Boolean = false,
+    val homomorphicLow: Float = 0.6f,
+    val homomorphicHigh: Float = 1.2f,
+    val homomorphicCutoff: Float = 0.05f,
+    val homomorphicStrength: Float = 70f
 )
 
 data class ImageStats(
@@ -165,6 +170,12 @@ object ImageProcessor {
             denoiseChroma(processingSource, output, p.colorDenoise.coerceIn(0f, 100f) / 100.0)
         }
 
+        val homomorphic = if (mode == ProcessingMode.RESTORE && p.homomorphicEnabled) {
+            HomomorphicFilter.restore(
+                PixelImage(source.width, source.height, output), p.homomorphicLow,
+                p.homomorphicHigh, p.homomorphicCutoff, p.homomorphicStrength
+            ).also { System.arraycopy(it.image.pixels, 0, output, 0, output.size) }
+        } else null
         val filtered = PixelImage(source.width, source.height, output)
         val localLumaClarity = if (p.clarity != 0f) localMeanLuma(filtered, 2) else null
         val localLumaTexture = if (p.texture != 0f) localMeanLuma(filtered, 1) else null
@@ -317,6 +328,10 @@ object ImageProcessor {
             } else if (mode == ProcessingMode.RESTORE) {
                 add(ProcessingStep("Wiener 运动模糊复原未启用", "请切换手动精修并启用 Wiener，指定运动长度与方向"))
             }
+            if (homomorphic?.applied == true) {
+                add(ProcessingStep("频域同态滤波",
+                    "低频增益 ${p.homomorphicLow}，高频增益 ${p.homomorphicHigh}，截止频率 ${p.homomorphicCutoff} cycles/pixel；FFT ${homomorphic.fftWidth}×${homomorphic.fftHeight}"))
+            }
             if (p.toneMethod == ToneMethod.HISTOGRAM_EQUALIZATION) {
                 add(ProcessingStep("亮度直方图均衡化", "基于灰度累计分布进行全局映射"))
             } else if (p.toneMethod == ToneMethod.CLAHE) {
@@ -380,7 +395,10 @@ object ImageProcessor {
             shadows = if (stats.darkPercent > 35) 18f else 8f,
             highlights = if (stats.highlightPercent > 8) -16f else 0f,
             gamma = 1f,
-            whiteBalance = mode == ProcessingMode.RESTORE
+            whiteBalance = mode == ProcessingMode.RESTORE,
+            homomorphicEnabled = mode == ProcessingMode.RESTORE && stats.darkPercent > 20 && stats.deviation > 15.0,
+            homomorphicHigh = 1.1f,
+            homomorphicStrength = 50f
         )
     }
 
