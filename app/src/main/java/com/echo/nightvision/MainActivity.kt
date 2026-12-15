@@ -317,9 +317,7 @@ class MainActivity : ComponentActivity() {
                                     val previewParameters = if (
                                         mode == ProcessingMode.RESTORE && next.motionDeblurEnabled
                                     ) {
-                                        val fullResolutionScale = minOf(
-                                            1f, 896f / maxOf(input.width, input.height)
-                                        )
+                                        val fullResolutionScale = maxOf(previewInput.width, previewInput.height).toFloat() / maxOf(input.width, input.height)
                                         next.copy(motionLengthPx = next.motionLengthPx * fullResolutionScale)
                                     } else next
                                     val preview = withContext(Dispatchers.Default) {
@@ -365,7 +363,7 @@ class MainActivity : ComponentActivity() {
                                             original,
                                             processed,
                                             "本次参数已结构化保存",
-                                            encodeProcessParameters(params),
+                                            encodeProcessParameters(report?.effectiveParameters ?: params),
                                             currentAssetPath
                                         )
                                     }
