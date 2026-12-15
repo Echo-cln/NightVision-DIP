@@ -64,4 +64,24 @@ class RestorationDiagnosticsTest {
         val b = PixelImage(3,2,IntArray(6))
         RestorationDiagnostics.compare(a,b,RestorationRoi(0,0,2,2))
     }
+
+    @Test fun controlledIlluminationMeasuresBothStrategiesWithoutChangingReference() {
+        val source = PixelImage(64,32,IntArray(2048) { gray(80 + (it % 64)*2) })
+        val original=source.pixels.copyOf()
+        val trial=RestorationDiagnostics.illuminationExperiment(source)
+        assertArrayEquals(original,source.pixels)
+        assertTrue(trial.degradedMetrics.mseRgb>0)
+        assertEquals(ImageQualityEvaluator.evaluate(trial.reference,trial.fixed.image),trial.fixedMetrics)
+        assertEquals(ImageQualityEvaluator.evaluate(trial.reference,trial.adaptive.image),trial.adaptiveMetrics)
+        assertEquals(40f,trial.fixed.report.effectiveParameters.brightness)
+        assertFalse(trial.adaptive.report.effectiveParameters.auto)
+    }
+
+    @Test fun homomorphicSettingsDoNotChangeEnhancementOutput() {
+        val source=PixelImage(16,16,IntArray(256) { gray(20+it%100) })
+        val baseline=ProcessParameters(auto=false,denoise=0f)
+        val a=ImageProcessor.process(source,ProcessingMode.ENHANCE,baseline)
+        val b=ImageProcessor.process(source,ProcessingMode.ENHANCE,baseline.copy(homomorphicEnabled=true))
+        assertArrayEquals(a.image.pixels,b.image.pixels)
+    }
 }
