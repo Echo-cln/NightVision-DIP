@@ -93,6 +93,7 @@ fun RestorationLabPanel(source: PixelImage, result: PixelImage?, busy: Boolean, 
         }
     }
     ControlledMotionLab(source,accent)
+    ControlledIlluminationLab(source,accent)
 }
 
 @Composable
@@ -185,6 +186,53 @@ private fun ControlledMotionLab(source: PixelImage, accent: Color) {
                 LabMetric("SSIM · Y 8×8",data.quality.before.ssim8x8,data.quality.after?.ssim8x8)
                 LabMetric("MSE · RGB",data.quality.before.mseRgb,data.quality.after?.mseRgb)
                 Text("离散线段卷积，反射边界，无附加噪声；复原采用连续线段频率响应近似。数值为本次真实计算，可能下降。",fontSize=10.sp,color=Color(0xFF788A83))
+            }
+            if(error!=null) Text(error!!,fontSize=11.sp,color=Color(0xFF9A4C4C))
+        }
+    }
+}
+
+/** Independent repeatable comparison, leaving editor state and history untouched. */
+@Composable
+private fun ControlledIlluminationLab(source: PixelImage, accent: Color) {
+    var requested by remember(source) { mutableIntStateOf(0) }
+    var result by remember(source) { mutableStateOf<ControlledIlluminationResult?>(null) }
+    var running by remember(source) { mutableStateOf(false) }
+    var error by remember(source) { mutableStateOf<String?>(null) }
+    LaunchedEffect(source,requested) {
+        if(requested == 0) return@LaunchedEffect
+        running=true
+        error=null
+        result=null
+        try {
+            result=withContext(Dispatchers.Default) { RestorationDiagnostics.illuminationExperiment(source) }
+        } catch(e: CancellationException) { throw e }
+        catch(e: Exception) { error=e.message ?: "照明实验失败" }
+        finally { running=false }
+    }
+    Card(colors=CardDefaults.cardColors(containerColor=Color.White),shape=RoundedCornerShape(17.dp)) {
+        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text("固定参数 / 自适应复原对照",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=Color(0xFF182C2B))
+            Text("使用当前清晰参考图，施加从左至右 0.25–0.85 倍的乘性照明场。固定参数预先确定，不随图片优化；自适应组由现有自动复原算法选择参数。",fontSize=11.sp,color=Color(0xFF788A83))
+            Button(onClick={requested++},enabled=!running,modifier=Modifier.fillMaxWidth(),
+                colors=ButtonDefaults.buttonColors(containerColor=accent)) {
+                Text(if(running) "正在计算…" else "运行照明退化对照实验",fontSize=12.sp)
+            }
+            val data=result
+            if(data!=null) {
+                LabPair("参考图","合成低照度",data.reference,data.degraded)
+                LabPair("固定参数复原","自适应复原",data.fixed.image,data.adaptive.image)
+                Text("低照度输入基线：PSNR ${format(data.degradedMetrics.psnrDb)} dB，SSIM ${format(data.degradedMetrics.ssim8x8)}",fontSize=10.sp)
+                Text("以下为固定参数 → 自适应参数",fontSize=10.sp)
+                LabMetric("PSNR · dB",data.fixedMetrics.psnrDb,data.adaptiveMetrics.psnrDb)
+                LabMetric("SSIM · Y 8×8",data.fixedMetrics.ssim8x8,data.adaptiveMetrics.ssim8x8)
+                LabMetric("MSE · RGB",data.fixedMetrics.mseRgb,data.adaptiveMetrics.mseRgb)
+                val fixed=data.fixed.report.effectiveParameters
+                val adaptive=data.adaptive.report.effectiveParameters
+                LabMetric("亮度参数",fixed.brightness.toDouble(),adaptive.brightness.toDouble())
+                LabMetric("降噪强度",fixed.denoise.toDouble(),adaptive.denoise.toDouble())
+                Text("同态滤波：${if(fixed.homomorphicEnabled) "开启" else "关闭"} → ${if(adaptive.homomorphicEnabled) "开启" else "关闭"}",fontSize=11.sp)
+                Text("单次合成实验不证明普遍优越性；报告应包含不改善的样本。实验分辨率最大边 384 px。",fontSize=10.sp,color=Color(0xFF788A83))
             }
             if(error!=null) Text(error!!,fontSize=11.sp,color=Color(0xFF9A4C4C))
         }
