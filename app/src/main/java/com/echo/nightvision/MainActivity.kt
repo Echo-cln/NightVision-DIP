@@ -326,7 +326,7 @@ class MainActivity : ComponentActivity() {
                                     if (version != previewVersion) return@launch
                                     result = preview.image
                                     report = preview.report
-                                    viewMode = ImageViewMode.RESULT
+                                    if (mode != ProcessingMode.RESTORE) viewMode = ImageViewMode.RESULT
                                     delay(280)
                                     val full = withContext(Dispatchers.Default) {
                                         ImageProcessor.process(input, mode, next)
@@ -339,7 +339,13 @@ class MainActivity : ComponentActivity() {
                                 } catch (_: kotlinx.coroutines.CancellationException) {
                                     // A newer slider value superseded this preview.
                                 } catch (error: Exception) {
-                                    if (version == previewVersion) message = error.message ?: "实时预览失败。"
+                                    if (version == previewVersion) {
+                                        message = error.message ?: "实时预览失败。"
+                                        if (mode == ProcessingMode.RESTORE) {
+                                            result = null
+                                            report = null
+                                        }
+                                    }
                                 } finally {
                                     if (version == previewVersion) busy = false
                                 }
@@ -362,7 +368,10 @@ class MainActivity : ComponentActivity() {
                                             mode.name,
                                             original,
                                             processed,
-                                            "本次参数已结构化保存",
+                                            if (mode == ProcessingMode.RESTORE) {
+                                                report?.steps?.joinToString("；") { it.name + "：" + it.detail }
+                                                    ?: "已恢复历史复原参数"
+                                            } else "本次参数已结构化保存",
                                             encodeProcessParameters(report?.effectiveParameters ?: params),
                                             currentAssetPath
                                         )
