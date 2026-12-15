@@ -46,12 +46,18 @@ object HistoryStore {
         val folder = File(context.filesDir, "nightvision-history")
         check(folder.exists() || folder.mkdirs()) { "无法创建本地记录目录" }
         val id = UUID.randomUUID().toString()
-        val extension = originalFilePath?.let { File(it).extension.lowercase() }
+        // Restoration records retain the exact processing-resolution pixel snapshots.
+        // JPEG re-encoding would change quantitative metrics when reopening a record.
+        val lossless = mode == "RESTORE"
+        if (lossless) require(original.width == result.width && original.height == result.height) {
+            "请等待完整分辨率复原结果再保存记录"
+        }
+        val extension = if (lossless) "png" else originalFilePath?.let { File(it).extension.lowercase() }
             ?.takeIf { it in setOf("jpg", "jpeg", "png", "webp", "heic", "heif") } ?: "jpg"
         val originalFile = File(folder, id + "-original." + extension)
-        val resultFile = File(folder, id + "-result.jpg")
+        val resultFile = File(folder, id + (if (lossless) "-result.png" else "-result.jpg"))
         try {
-            if (originalFilePath != null && File(originalFilePath).exists()) {
+            if (!lossless && originalFilePath != null && File(originalFilePath).exists()) {
                 File(originalFilePath).copyTo(originalFile, overwrite = true)
             } else {
                 write(original, originalFile)
@@ -114,7 +120,7 @@ object HistoryStore {
     private fun write(image: PixelImage, file: File) {
         val bitmap = Bitmap.createBitmap(image.pixels, image.width, image.height, Bitmap.Config.ARGB_8888)
         try {
-            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)) { "处理记录写入失败" } }
+            file.outputStream().use { check(bitmap.compress(if (file.extension == "png") Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 92, it)) { "处理记录写入失败" } }
         } finally {
             bitmap.recycle()
         }
