@@ -357,7 +357,7 @@ private fun EditorScreen(
 
             ImageComparison(
                 source, result, if (result == null) ImageViewMode.ORIGINAL else viewMode,
-                split, onSplit, onViewMode
+                split, onSplit, onViewMode, restoration = mode == ProcessingMode.RESTORE
             )
 
             // Photo preview remains visible; only the controls and diagnostics scroll.
@@ -428,7 +428,7 @@ private fun EditorScreen(
                     }
                 }
                 if (detailsExpanded) {
-                    if (report != null) StatsCard(report, accent)
+                    if (report != null) StatsCard(report, accent, mode == ProcessingMode.RESTORE)
                     if (mode == ProcessingMode.RESTORE) RestorationLabPanel(source, result, busy, accent)
                     QualityEvaluationCard(
                         referenceName = qualityReferenceName,
@@ -577,7 +577,8 @@ private fun ImageComparison(
     mode: ImageViewMode,
     split: Float,
     onSplit: (Float) -> Unit,
-    onViewMode: (ImageViewMode) -> Unit
+    onViewMode: (ImageViewMode) -> Unit,
+    restoration: Boolean = false
 ) {
     val originalBitmap = remember(source) {
         Bitmap.createBitmap(source.pixels, source.width, source.height, Bitmap.Config.ARGB_8888).asImageBitmap()
@@ -585,17 +586,21 @@ private fun ImageComparison(
     val resultBitmap = remember(result) {
         result?.let { Bitmap.createBitmap(it.pixels, it.width, it.height, Bitmap.Config.ARGB_8888).asImageBitmap() }
     }
+    var held by remember(source, result, mode) { mutableStateOf(false) }
+    val displayMode = if (restoration && held) {
+        if (mode == ImageViewMode.ORIGINAL) ImageViewMode.RESULT else ImageViewMode.ORIGINAL
+    } else mode
     val latestOnSplit = rememberUpdatedState(onSplit)
     val latestOnViewMode = rememberUpdatedState(onViewMode)
     Surface(color = Color(0xFF172522), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().height(265.dp)) {
         Box(Modifier.fillMaxSize()) {
-            when (mode) {
+            when (displayMode) {
                 ImageViewMode.ORIGINAL -> Image(originalBitmap, "原图", modifier = Modifier.fillMaxSize())
                 ImageViewMode.RESULT -> if (resultBitmap != null) {
                     Image(
                         resultBitmap,
                         "处理结果",
-                        modifier = Modifier.fillMaxSize().pointerInput(resultBitmap) {
+                        modifier = if (restoration) Modifier.fillMaxSize() else Modifier.fillMaxSize().pointerInput(resultBitmap) {
                             detectTapGestures(
                                 onLongPress = { latestOnViewMode.value(ImageViewMode.ORIGINAL) },
                                 onPress = {
@@ -658,6 +663,19 @@ private fun ImageComparison(
                             Text("⇄", color = Color.White, fontSize = 20.sp)
                         }
                     }
+                    if (restoration) Surface(
+                        color = Color.Black.copy(alpha = 0.62f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.pointerInput(source, result, mode) {
+                            detectTapGestures(onPress = {
+                                held = true
+                                try { tryAwaitRelease() } finally { held = false }
+                            })
+                        }
+                    ) {
+                        Text(if (mode == ImageViewMode.ORIGINAL) "按住看效果" else "按住看原图",
+                            color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp))
+                    }
                     Surface(
                         onClick = { onViewMode(if (mode == ImageViewMode.ORIGINAL) ImageViewMode.RESULT else ImageViewMode.ORIGINAL) },
                         color = Color.Black.copy(alpha = 0.62f),
@@ -695,7 +713,7 @@ private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointR
 }
 
 @Composable
-private fun StatsCard(report: ProcessingReport, accent: Color) {
+private fun StatsCard(report: ProcessingReport, accent: Color, restoration: Boolean = false) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(17.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text("图像分析", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -705,12 +723,14 @@ private fun StatsCard(report: ProcessingReport, accent: Color) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Stat("高光比例", report.original.highlightPercent.toString() + "%", accent, Modifier.weight(1f))
-                Stat("噪声参考", listOf(report.original.residualReference, report.processed.residualReference).joinToString(" → ") { value -> value?.let { String.format(java.util.Locale.getDefault(), "%.2f", it) } ?: "不可估计" }, accent, Modifier.weight(1f))
+                Stat("噪声参考", (if (restoration) listOf(report.original.residualReference, report.processed.residualReference) else listOf(report.original.residualReference)).joinToString(" → ") { value -> value?.let { String.format(java.util.Locale.getDefault(), "%.2f", it) } ?: "不可估计" }, accent, Modifier.weight(1f))
             }
             Text("原图亮度分布", color = Muted, fontSize = 10.sp)
             Histogram(report.original, accent)
-            Text("处理后亮度分布", color = Muted, fontSize = 10.sp)
-            Histogram(report.processed, accent)
+            if (restoration) {
+                Text("处理后亮度分布", color = Muted, fontSize = 10.sp)
+                Histogram(report.processed, accent)
+            }
             Text("噪声参考值为平坦区域残差估计，不等同于噪声真值。", color = Muted, fontSize = 10.sp)
         }
     }
