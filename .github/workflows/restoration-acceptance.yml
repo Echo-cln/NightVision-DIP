@@ -91,6 +91,30 @@ jobs:
           target: google_apis
           disable-animations: true
           script: bash ./gradlew :app:connectedDebugAndroidTest
+      - name: Print Android test results and failure details
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          total=passed=failed=skipped=0
+          reports=list(Path("app/build/outputs/androidTest-results").rglob("TEST-*.xml"))
+          for report in sorted(reports):
+              root=ET.parse(report).getroot()
+              for case in root.iter("testcase"):
+                  total+=1
+                  failures=[c for c in case if c.tag in ("failure","error")]
+                  skip=case.find("skipped") is not None
+                  status="FAIL" if failures else "SKIP" if skip else "PASS"
+                  failed+=bool(failures)
+                  skipped+=skip
+                  passed+=not failures and not skip
+                  print("DEVICE_TEST",status,case.get("classname"),case.get("name"),case.get("time"),flush=True)
+                  for detail in failures:
+                      print((detail.text or detail.get("message") or "").strip(),flush=True)
+          print(f"DEVICE_TEST_TOTAL,{total},{passed},{failed},{skipped}",flush=True)
+          if total == 0 or failed or skipped: raise SystemExit(1)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
