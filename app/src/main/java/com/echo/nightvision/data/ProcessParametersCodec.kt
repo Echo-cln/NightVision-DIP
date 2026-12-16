@@ -66,6 +66,7 @@ fun encodeProcessParameters(parameters: ProcessParameters): String {
         .put("curveShadows", parameters.curveShadows)
         .put("curveMidtones", parameters.curveMidtones)
         .put("curveHighlights", parameters.curveHighlights)
+        .put("homomorphicStrength", parameters.homomorphicStrength)
         .put("toneMethod", parameters.toneMethod.name)
         .put("claheClipLimit", parameters.claheClipLimit)
         .put("claheTiles", parameters.claheTiles)
@@ -150,6 +151,7 @@ fun decodeProcessParameters(raw: String?): ProcessParameters? {
             curveShadows = json.optDouble("curveShadows", 0.0).toFloat(),
             curveMidtones = json.optDouble("curveMidtones", 0.0).toFloat(),
             curveHighlights = json.optDouble("curveHighlights", 0.0).toFloat(),
+            homomorphicStrength = json.optDouble("homomorphicStrength", 60.0).toFloat().coerceIn(0f, 100f),
             toneMethod = runCatching {
                 ToneMethod.valueOf(json.optString("toneMethod", ToneMethod.GAMMA.name))
             }.getOrDefault(ToneMethod.GAMMA),
