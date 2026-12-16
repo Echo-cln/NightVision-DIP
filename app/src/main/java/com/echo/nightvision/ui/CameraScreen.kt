@@ -50,6 +50,7 @@ import java.io.File
 @Composable
 fun CameraScreen(
     lifecycleOwner: LifecycleOwner,
+    mode: com.echo.nightvision.processing.ProcessingMode,
     onBack: () -> Unit,
     onPhotoCaptured: (Uri) -> Unit
 ) {
@@ -61,6 +62,7 @@ fun CameraScreen(
         )
     }
     var flashOn by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf(false) }
     var capturing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -68,7 +70,7 @@ fun CameraScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasPermission = granted
-        if (!granted) message = "需要相机权限才能进行现场拍摄。"
+        message = if (granted) null else "需要相机权限才能进行现场拍摄。"
     }
 
     LaunchedEffect(Unit) {
@@ -89,21 +91,31 @@ fun CameraScreen(
     }
 
     DisposableEffect(controller, lifecycleOwner, hasPermission) {
-        if (hasPermission) controller.bindToLifecycle(lifecycleOwner)
-        onDispose { controller.unbind() }
+        active = hasPermission && runCatching {
+            controller.bindToLifecycle(lifecycleOwner)
+        }.onFailure { message = "相机启动失败，请返回后重试。" }.isSuccess
+        onDispose {
+            active = false
+            controller.unbind()
+        }
     }
 
     fun capture() {
-        if (capturing || !hasPermission) return
+        if (capturing || !active) return
         capturing = true
         message = null
         val file = File(context.cacheDir, "nightvision-capture-" + System.currentTimeMillis() + ".jpg")
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
-        controller.takePicture(
+        try {
+            controller.takePicture(
             options,
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    if (!active) {
+                        file.delete()
+                        return
+                    }
                     var destination: Uri? = null
                     try {
                         val values = ContentValues().apply {
@@ -145,7 +157,12 @@ fun CameraScreen(
                     message = "拍摄失败：" + (exception.message ?: "相机暂时不可用")
                 }
             }
-        )
+            )
+        } catch (error: RuntimeException) {
+            file.delete()
+            capturing = false
+            message = "相机尚未就绪，请稍后重试。"
+        }
     }
 
     if (!hasPermission) {
@@ -201,7 +218,7 @@ fun CameraScreen(
                 ) {
                     Surface(
                         onClick = { if (!capturing) capture() },
-                        enabled = !capturing,
+                        enabled = active && !capturing,
                         color = Color.White,
                         shape = CircleShape,
                         modifier = Modifier.size(76.dp)
@@ -216,7 +233,7 @@ fun CameraScreen(
                     }
                 }
                 Text(
-                    if (capturing) "正在保存照片…" else "拍摄后自动进入低照度增强",
+                    if (capturing) "正在保存照片…" else if (mode == com.echo.nightvision.processing.ProcessingMode.RESTORE) "拍摄后进入图像复原" else "拍摄后进入低照度增强",
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 11.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally)

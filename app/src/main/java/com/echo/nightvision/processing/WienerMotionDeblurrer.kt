@@ -161,7 +161,7 @@ object WienerMotionDeblurrer {
         )
     }
 
-    private fun fft2d(
+    internal fun fft2d(
         real: FloatArray,
         imaginary: FloatArray,
         width: Int,

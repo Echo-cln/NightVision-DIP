@@ -10,7 +10,7 @@ import kotlin.math.sqrt
 
 enum class ProcessingMode { ENHANCE, RESTORE }
 enum class DenoiseMethod { GAUSSIAN, MEDIAN, BILATERAL, MEAN }
-enum class ToneMethod { GAMMA, HISTOGRAM_EQUALIZATION, CLAHE }
+enum class ToneMethod { GAMMA, HISTOGRAM_EQUALIZATION, CLAHE, HOMOMORPHIC }
 
 data class HslAdjustment(
     val hue: Float = 0f,
@@ -70,6 +70,7 @@ data class ProcessParameters(
     val curveShadows: Float = 0f,
     val curveMidtones: Float = 0f,
     val curveHighlights: Float = 0f,
+    val homomorphicStrength: Float = 60f,
     val toneMethod: ToneMethod = ToneMethod.GAMMA,
     val claheClipLimit: Float = 2f,
     val claheTiles: Int = 8,
@@ -180,6 +181,8 @@ object ImageProcessor {
         val localLumaTexture = if (p.texture != 0f) localMeanLuma(filtered, 1) else null
         val sharpenRadius = p.sharpenRadius.roundToInt().coerceIn(1, 3)
         val localLumaSharpen = if (p.sharpening != 0f) localMeanLuma(filtered, sharpenRadius) else null
+        val homomorphic = if (mode == ProcessingMode.RESTORE && p.toneMethod == ToneMethod.HOMOMORPHIC && p.homomorphicStrength > 0f)
+            HomomorphicFilter(filtered, p.luminanceSpace, p.homomorphicStrength) else null
         val histogramLut = if (p.toneMethod == ToneMethod.HISTOGRAM_EQUALIZATION) histogramLut(filtered, p.luminanceSpace) else null
         val claheMap = if (p.toneMethod == ToneMethod.CLAHE)
             claheLuma(filtered, p.claheClipLimit, p.claheTiles, p.luminanceSpace) else null
@@ -201,7 +204,7 @@ object ImageProcessor {
             var b = (pixel and 255).toDouble()
             val originalY = channelValue(pixel, p.luminanceSpace)
             val localY = claheMap?.get(index)?.toDouble()
-            var y = localY?.let { originalY + (it - originalY) * p.claheStrength.coerceIn(0f, 100f) / 100.0 *
+            var y = homomorphic?.apply(index, originalY) ?: localY?.let { originalY + (it - originalY) * p.claheStrength.coerceIn(0f, 100f) / 100.0 *
                 (if (p.protectBlack) smoothstep(0.0, 12.0, originalY) else 1.0) }
                 ?: histogramLut?.get(originalY.roundToInt().coerceIn(0, 255))?.toDouble()
                 ?: originalY
@@ -349,6 +352,7 @@ object ImageProcessor {
             ))
             if (p.colorDenoise > 0f) add(ProcessingStep("色度降噪", "YCbCr 色度平滑强度 " + p.colorDenoise.toInt() + "%"))
             add(ProcessingStep("亮度通道", p.luminanceSpace.label + "，处理亮度后重建彩色；越界时等比压缩色度"))
+            if (homomorphic != null) add(ProcessingStep("频域同态滤波", "对数亮度，抑制低频照明，强度 ${p.homomorphicStrength.toInt()}%"))
             if (p.toneMethod == ToneMethod.HISTOGRAM_EQUALIZATION) {
                 add(ProcessingStep("亮度直方图均衡化", "基于灰度累计分布进行全局映射"))
             } else if (p.toneMethod == ToneMethod.CLAHE) {

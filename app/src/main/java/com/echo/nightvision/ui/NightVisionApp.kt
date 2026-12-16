@@ -152,7 +152,7 @@ fun NightVisionApp(
     ) { padding ->
         when (screen) {
             AppScreen.HOME -> HomeScreen(Modifier.padding(padding), history, theme, accent, soft, onTheme, onMode, onScreen)
-            AppScreen.CAMERA -> CameraScreen(lifecycleOwner, { onScreen(AppScreen.EDITOR) }, onCameraPhoto)
+            AppScreen.CAMERA -> CameraScreen(lifecycleOwner, mode, { onScreen(AppScreen.EDITOR) }, onCameraPhoto)
             AppScreen.EDITOR -> EditorScreen(
                 Modifier.padding(padding), mode, source, result, report, parameters, busy,
                 accent, viewMode, split, message, onScreen, onPick, onCamera, onProcess,
@@ -358,7 +358,7 @@ private fun EditorScreen(
                     FilterChip(
                         selected = params.auto,
                         onClick = { onParams(ProcessParameters()) },
-                        label = { Text(if (mode == ProcessingMode.ENHANCE) "自动增强" else "自动复原", fontSize = 11.sp) }
+                        label = { Text(if (mode == ProcessingMode.ENHANCE) "自动增强" else "自动校正", fontSize = 11.sp) }
                     )
                     FilterChip(
                         selected = !params.auto,
