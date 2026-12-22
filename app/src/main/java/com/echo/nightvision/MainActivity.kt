@@ -183,6 +183,40 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun openLibraryAsset(asset: ImageAsset, targetMode: ProcessingMode) {
+                        scope.launch {
+                            if (busy) return@launch
+                            busy = true
+                            previewJob?.cancel()
+                            previewVersion += 1
+                            try {
+                                val image = withContext(Dispatchers.IO) { ImageLibraryStore.load(asset) }
+                                if (image != null) {
+                                    clearQualityReference()
+                                    currentAssetPath = asset.imagePath
+                                    source = image
+                                    mode = targetMode
+                                    params = ProcessParameters()
+                                    val processed = withContext(Dispatchers.Default) {
+                                        ImageProcessor.process(image, mode, ProcessParameters())
+                                    }
+                                    result = processed.image
+                                    report = processed.report
+                                    viewMode = ImageViewMode.RESULT
+                                    refreshQuality(null, image, processed.image)
+                                    screen = AppScreen.EDITOR
+                                    message = null
+                                } else {
+                                    message = "图片文件已不存在或无法读取。"
+                                }
+                            } catch (error: Exception) {
+                                message = error.message ?: "无法打开图片。"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                }
+
                 val photoPicker = rememberLauncherForActivityResult(
                     ActivityResultContracts.PickVisualMedia()
                 ) { uri -> if (uri != null) loadImage(uri) }
@@ -439,36 +473,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    onOpenAsset = { asset: ImageAsset ->
-                        scope.launch {
-                            busy = true
-                            try {
-                                val image = withContext(Dispatchers.IO) { ImageLibraryStore.load(asset) }
-                                if (image != null) {
-                                    clearQualityReference()
-                                    currentAssetPath = asset.imagePath
-                                    source = image
-                                    mode = ProcessingMode.ENHANCE
-                                    params = ProcessParameters()
-                                    val processed = withContext(Dispatchers.Default) {
-                                        ImageProcessor.process(image, mode, ProcessParameters())
-                                    }
-                                    result = processed.image
-                                    report = processed.report
-                                    viewMode = ImageViewMode.RESULT
-                                    refreshQuality(null, image, processed.image)
-                                    screen = AppScreen.EDITOR
-                                    message = "已从图片库打开原图，并自动生成增强预览。"
-                                } else {
-                                    message = "图片文件已不存在或无法读取。"
-                                }
-                            } catch (error: Exception) {
-                                message = error.message ?: "无法打开图片。"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
+                    onOpenAsset = { asset -> openLibraryAsset(asset, ProcessingMode.ENHANCE) },
+                    onOpenAssetInMode = { asset, target -> openLibraryAsset(asset, target) },
                     onDeleteAsset = { asset ->
                         scope.launch {
                             withContext(Dispatchers.IO) { ImageLibraryStore.delete(this@MainActivity, asset) }

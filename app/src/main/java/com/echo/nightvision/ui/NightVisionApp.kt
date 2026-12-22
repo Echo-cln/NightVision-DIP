@@ -133,7 +133,8 @@ fun NightVisionApp(
     onToggleFavorite: (ImageAsset) -> Unit,
     onDeleteHistory: (HistoryItem) -> Unit,
     onClearHistory: () -> Unit,
-    onOpenDemo: (DemoCases.Kind) -> Unit = {}
+    onOpenDemo: (DemoCases.Kind) -> Unit = {},
+    onOpenAssetInMode: ((ImageAsset, ProcessingMode) -> Unit)? = null
 ) {
     val accent = when (theme) {
         AppThemeChoice.GREEN -> Green
@@ -165,7 +166,7 @@ fun NightVisionApp(
                 qualityError, qualityBusy, onPickReference, onClearReference,
                 onScreen, onPick, onCamera, onProcess, onParameters, onViewMode, onSplit, onSave, onSaveRecord
             )
-            AppScreen.LIBRARY -> LibraryScreen(Modifier.padding(padding), assets, accent, onOpenAsset, onDeleteAsset, onToggleFavorite, onOpenDemo, busy)
+            AppScreen.LIBRARY -> LibraryScreen(Modifier.padding(padding), assets, accent, onOpenAsset, onDeleteAsset, onToggleFavorite, onOpenDemo, busy, onOpenAssetInMode)
             AppScreen.HISTORY -> HistoryScreen(Modifier.padding(padding), history, accent, onOpenHistory, onDeleteHistory, onClearHistory)
             AppScreen.PROFILE -> ProfileScreen(Modifier.padding(padding), theme, onTheme, accent, history.size, assets.size, libraryStorageBytes, autoProcessOnImport, exportQuality, onAutoProcessOnImportChange, onExportQualityChange)
         }
@@ -779,7 +780,8 @@ private fun LibraryScreen(
     onDelete: (ImageAsset) -> Unit,
     onToggleFavorite: (ImageAsset) -> Unit,
     onOpenDemo: (DemoCases.Kind) -> Unit,
-    busy: Boolean
+    busy: Boolean,
+    onOpenAssetInMode: ((ImageAsset, ProcessingMode) -> Unit)?
 ) {
     var search by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("全部") }
@@ -874,7 +876,12 @@ private fun LibraryScreen(
                             Text(asset.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
                             Text(asset.sourceType + " · " + asset.width + "×" + asset.height, color = Muted, fontSize = 9.sp)
                             Text(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(asset.timestamp)), color = Muted, fontSize = 9.sp)
-                            TextButton(onClick = { onOpen(asset) }) { Text("打开编辑", color = accent, fontSize = 11.sp) }
+                            Row {
+                                TextButton(onClick = { onOpen(asset) }, enabled = !busy) { Text("增强", color = accent, fontSize = 11.sp) }
+                                if (onOpenAssetInMode != null) TextButton(onClick = { onOpenAssetInMode(asset, ProcessingMode.RESTORE) }, enabled = !busy) {
+                                    Text("复原", color = accent, fontSize = 11.sp)
+                                }
+                            }
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             TextButton(onClick = { onToggleFavorite(asset) }) {

@@ -1,3 +1,7 @@
+## Android 自动增强与复原验收版本
+
+`feat/auto-restoration-final` 新增自动运动 PSF 估计（水平/垂直匀速直线）、按退化证据选择空间/频域/颜色处理、HSV/YCbCr 亮度通道、10 个带清晰参考图的内置测试案例。详细范围及安装方式见 [自动处理与测试图库](docs/AUTO_RESTORATION.md)。以下历史里程碑说明中未更新的状态以该文档为准。
+
 ## 客户端入口与当前开发状态
 
 **Android 原生端（`app/`）是当前重构主线**：Jetpack Compose + CameraX + Kotlin 图像处理 + SQLite 本地图像库。Android 与 Web 为两个独立客户端，不是 WebView 套壳。已合并内容以 `main` 为准；新算法通过独立 PR 合并，构建状态以对应 GitHub Actions 为准。
@@ -243,3 +247,4 @@ GitHub Actions 在 `feat/android-native` 分支推送时执行单元测试和 De
 
 ### Android Wiener 运动模糊复原
 使用纯 Kotlin 二维 FFT 与中心化均匀线段 PSF 频率响应，按 `H* / (|H|² + K)` 进行 Wiener 反卷积。支持用户指定原图模糊长度、方向角、正则化 K 与强度；工作分辨率上限 896 px，回写亮度校正场并保留原图尺寸。CI 合成数据测试不替代真机真实拖影测试；未知 PSF、空间变化模糊和极细小高分辨率拖影仍是限制。
+

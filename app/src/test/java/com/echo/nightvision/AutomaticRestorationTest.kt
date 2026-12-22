@@ -22,6 +22,16 @@ class AutomaticRestorationTest {
         assertFalse(ImageProcessor.process(clean,ProcessingMode.RESTORE,ProcessParameters()).report.effectiveParameters.motionDeblurEnabled)
     }
 
+    @Test fun luminanceSpaceIsPersistedAndAffectsColorMapping() {
+        val a=PixelImage(1,1,intArrayOf(0xffb46432.toInt()))
+        val p=ProcessParameters(auto=false,denoise=0f,gamma=.6f,luminanceSpace=LuminanceSpace.HSV)
+        val decoded=com.echo.nightvision.data.decodeProcessParameters(com.echo.nightvision.data.encodeProcessParameters(p))
+        assertEquals(p,decoded)
+        val hsv=ImageProcessor.process(a,ProcessingMode.ENHANCE,p).image
+        val ycc=ImageProcessor.process(a,ProcessingMode.ENHANCE,p.copy(luminanceSpace=LuminanceSpace.YCBCR)).image
+        assertFalse(hsv.pixels.contentEquals(ycc.pixels))
+    }
+
     @Test fun casesExerciseAutomaticPathsAndKeepAlignedReference() {
         for(kind in DemoCases.Kind.entries) {
             val demo=DemoCases.create(kind)
