@@ -145,7 +145,8 @@ object ImageProcessor {
     fun process(source: PixelImage, mode: ProcessingMode, requested: ProcessParameters): ProcessResult {
         val started = System.nanoTime()
         val before = analyze(source)
-        val p = if (requested.auto) autoParameters(before, mode) else requested
+        val evidence = if (requested.auto) AutomaticRestoration.inspect(source, before) else null
+        val p = if (evidence != null) autoParameters(before, mode, evidence) else requested
         val output = source.pixels.copyOf()
         var processingSource = source
         val motionResult = if (mode == ProcessingMode.RESTORE && p.motionDeblurEnabled) {
@@ -326,7 +327,7 @@ object ImageProcessor {
                     else "当前工作分辨率下的运动长度不足 1 px；请增大原图模糊长度或使用更高分辨率输入"
                 ))
             } else if (mode == ProcessingMode.RESTORE) {
-                add(ProcessingStep("Wiener 运动模糊复原未启用", "请切换手动精修并启用 Wiener，指定运动长度与方向"))
+                add(ProcessingStep("Wiener 运动模糊复原未启用", if (requested.auto) "未检测到可靠的水平或垂直线性拖影，跳过反卷积" else "手动模式未启用 Wiener"))
             }
             if (homomorphic?.applied == true) {
                 add(ProcessingStep("频域同态滤波",
@@ -375,30 +376,41 @@ object ImageProcessor {
         return ProcessResult(image, report)
     }
 
-    private fun autoParameters(stats: ImageStats, mode: ProcessingMode): ProcessParameters {
-        val strength = ((125.0 - stats.mean) * 0.75).toInt().coerceIn(3, 85)
-        val contrast = when {
-            stats.highlightPercent > 5 -> 8f
-            stats.deviation < 35.0 -> 24f
-            else -> 14f
+    private fun autoParameters(stats: ImageStats, mode: ProcessingMode, e: AutomaticRestoration.Evidence): ProcessParameters {
+        val restore = mode == ProcessingMode.RESTORE
+        val dark = stats.mean < 95 && stats.darkPercent > 15
+        val residual = stats.residualReference ?: 0.0
+        val motion = if (restore) e.motion else null
+        val impulse = e.impulseFraction > .012
+        val cast = stats.channelMeans.maxOrNull()!! - stats.channelMeans.minOrNull()!! > 18
+        val noise = when {
+            impulse -> 100f
+            residual > 7 -> 70f
+            residual > 3 -> 45f
+            else -> 0f
         }
-        val denoise = if ((stats.residualReference ?: 0.0) > 4.0) 36f else 18f
+        val adaptiveTone = !restore && !dark && stats.deviation in 5.0..30.0
         return ProcessParameters(
-            brightness = strength.toFloat(),
-            contrast = contrast,
-            denoise = denoise,
-            saturation = if (mode == ProcessingMode.RESTORE) 106f else 100f,
-            temperature = 0f,
-            denoiseMethod = DenoiseMethod.GAUSSIAN,
+            brightness = if (dark) ((105.0 - stats.mean) * .45).toFloat().coerceIn(0f,48f) else 0f,
+            contrast = if (dark && stats.highlightPercent < 5) 8f else 0f,
+            denoise = noise,
+            denoiseDetail = if (impulse) 0f else 35f,
+            colorDenoise = if (e.colorNoise > 14) 75f else 0f,
+            denoiseMethod = if (impulse) DenoiseMethod.MEDIAN else DenoiseMethod.GAUSSIAN,
             auto = false,
-            exposure = if (stats.mean < 65.0) 0.35f else 0f,
-            shadows = if (stats.darkPercent > 35) 18f else 8f,
-            highlights = if (stats.highlightPercent > 8) -16f else 0f,
-            gamma = 1f,
-            whiteBalance = mode == ProcessingMode.RESTORE,
-            homomorphicEnabled = mode == ProcessingMode.RESTORE && stats.darkPercent > 20 && stats.deviation > 15.0,
+            gamma = if (dark) .72f else 1f,
+            exposure = if (dark && stats.mean < 55) .30f else 0f,
+            highlights = if (dark && stats.highlightPercent > 8) -12f else 0f,
+            toneMethod = if (adaptiveTone) ToneMethod.CLAHE else ToneMethod.GAMMA,
+            whiteBalance = cast && stats.channelMeans.minOrNull()!! > 10.0,
+            homomorphicEnabled = restore && motion == null && e.unevenLight,
             homomorphicHigh = 1.1f,
-            homomorphicStrength = 50f
+            homomorphicStrength = 65f,
+            motionDeblurEnabled = motion != null,
+            motionLengthPx = motion?.length ?: 12f,
+            motionAngleDegrees = motion?.angle ?: 0f,
+            wienerRegularization = motion?.regularization ?: .01f,
+            motionStrength = 100f
         )
     }
 
@@ -744,3 +756,4 @@ object ImageProcessor {
         return if (count == 0) null else total / count
     }
 }
+

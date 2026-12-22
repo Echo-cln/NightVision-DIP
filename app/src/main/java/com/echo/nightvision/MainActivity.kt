@@ -25,6 +25,7 @@ import com.echo.nightvision.data.ImageAsset
 import com.echo.nightvision.data.ImageLibraryStore
 import com.echo.nightvision.data.encodeProcessParameters
 import com.echo.nightvision.data.decodeProcessParameters
+import com.echo.nightvision.processing.DemoCases
 import com.echo.nightvision.processing.ImageProcessor
 import com.echo.nightvision.processing.ImageQualityEvaluator
 import com.echo.nightvision.processing.QualityComparison
@@ -326,7 +327,7 @@ class MainActivity : ComponentActivity() {
                                     if (version != previewVersion) return@launch
                                     result = preview.image
                                     report = preview.report
-                                    if (mode != ProcessingMode.RESTORE) viewMode = ImageViewMode.RESULT
+                                    if (viewMode == ImageViewMode.ORIGINAL) viewMode = ImageViewMode.RESULT
                                     delay(280)
                                     val full = withContext(Dispatchers.Default) {
                                         ImageProcessor.process(input, mode, next)
@@ -404,6 +405,37 @@ class MainActivity : ComponentActivity() {
                                 } finally {
                                     busy = false
                                 }
+                            }
+                        }
+                    },
+                    onOpenDemo = { kind ->
+                        if (!busy) scope.launch {
+                            busy = true
+                            message = null
+                            previewJob?.cancel()
+                            previewVersion += 1
+                            try {
+                                val (demo, processed) = withContext(Dispatchers.Default) {
+                                    val sample = DemoCases.create(kind)
+                                    sample to ImageProcessor.process(sample.degraded, kind.mode, ProcessParameters())
+                                }
+                                clearQualityReference()
+                                currentAssetPath = null
+                                source = demo.degraded
+                                mode = kind.mode
+                                params = ProcessParameters()
+                                result = processed.image
+                                report = processed.report
+                                qualityReference = demo.reference
+                                qualityReferenceName = "内置清晰参考图"
+                                viewMode = ImageViewMode.RESULT
+                                split = .5f
+                                screen = AppScreen.EDITOR
+                                refreshQuality(demo.reference, demo.degraded, processed.image)
+                            } catch (error: Exception) {
+                                message = error.message ?: "测试图片打开失败"
+                            } finally {
+                                busy = false
                             }
                         }
                     },
@@ -567,3 +599,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+

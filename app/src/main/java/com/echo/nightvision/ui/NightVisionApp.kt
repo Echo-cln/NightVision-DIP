@@ -67,6 +67,7 @@ import com.echo.nightvision.data.ImageAsset
 import com.echo.nightvision.processing.DenoiseMethod
 import com.echo.nightvision.processing.ImageStats
 import com.echo.nightvision.processing.QualityComparison
+import com.echo.nightvision.processing.DemoCases
 import com.echo.nightvision.processing.PixelImage
 import com.echo.nightvision.processing.ProcessParameters
 import com.echo.nightvision.processing.ProcessingMode
@@ -131,7 +132,8 @@ fun NightVisionApp(
     onDeleteAsset: (ImageAsset) -> Unit,
     onToggleFavorite: (ImageAsset) -> Unit,
     onDeleteHistory: (HistoryItem) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onOpenDemo: (DemoCases.Kind) -> Unit = {}
 ) {
     val accent = when (theme) {
         AppThemeChoice.GREEN -> Green
@@ -163,7 +165,7 @@ fun NightVisionApp(
                 qualityError, qualityBusy, onPickReference, onClearReference,
                 onScreen, onPick, onCamera, onProcess, onParameters, onViewMode, onSplit, onSave, onSaveRecord
             )
-            AppScreen.LIBRARY -> LibraryScreen(Modifier.padding(padding), assets, accent, onOpenAsset, onDeleteAsset, onToggleFavorite)
+            AppScreen.LIBRARY -> LibraryScreen(Modifier.padding(padding), assets, accent, onOpenAsset, onDeleteAsset, onToggleFavorite, onOpenDemo, busy)
             AppScreen.HISTORY -> HistoryScreen(Modifier.padding(padding), history, accent, onOpenHistory, onDeleteHistory, onClearHistory)
             AppScreen.PROFILE -> ProfileScreen(Modifier.padding(padding), theme, onTheme, accent, history.size, assets.size, libraryStorageBytes, autoProcessOnImport, exportQuality, onAutoProcessOnImportChange, onExportQualityChange)
         }
@@ -388,8 +390,6 @@ private fun EditorScreen(
                         shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text("系统推荐参数", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("根据亮度、暗部、高光及平坦区域噪声参考值自动匹配处理策略。",
-                                color = Muted, fontSize = 11.sp)
                             if (report != null) {
                                 val effective = report.effectiveParameters
                                 Text(
@@ -403,6 +403,18 @@ private fun EditorScreen(
                                         "  ·  降噪 " + effective.denoise.toInt() + "%",
                                     color = Ink, fontSize = 11.sp
                                 )
+                                if (mode == ProcessingMode.RESTORE) {
+                                    Text(if (effective.motionDeblurEnabled)
+                                        "Wiener · ${effective.motionLengthPx.toInt()} px · ${effective.motionAngleDegrees.toInt()}°"
+                                    else "Wiener · 未检测到可靠直线拖影", color = Ink, fontSize = 11.sp)
+                                    if (effective.homomorphicEnabled) Text("同态滤波", color = Ink, fontSize = 11.sp)
+                                }
+                                if (effective.whiteBalance) Text("白平衡已启用", color = Ink, fontSize = 11.sp)
+                                if (effective.colorDenoise > 0f) Text("YCbCr 色度降噪", color = Ink, fontSize = 11.sp)
+                                if (effective.denoise > 0f) Text("降噪 · " + when(effective.denoiseMethod) {
+                                    com.echo.nightvision.processing.DenoiseMethod.MEDIAN -> "中值滤波"
+                                    else -> "高斯滤波"
+                                }, color = Ink, fontSize = 11.sp)
                             } else {
                                 Button(onClick = onProcess, enabled = !busy,
                                     colors = ButtonDefaults.buttonColors(containerColor = accent)) {
@@ -765,7 +777,9 @@ private fun LibraryScreen(
     accent: Color,
     onOpen: (ImageAsset) -> Unit,
     onDelete: (ImageAsset) -> Unit,
-    onToggleFavorite: (ImageAsset) -> Unit
+    onToggleFavorite: (ImageAsset) -> Unit,
+    onOpenDemo: (DemoCases.Kind) -> Unit,
+    busy: Boolean
 ) {
     var search by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("全部") }
@@ -798,7 +812,7 @@ private fun LibraryScreen(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("全部", "原图", "处理结果", "收藏").forEach { filter ->
+            listOf("全部", "测试案例", "原图", "处理结果", "收藏").forEach { filter ->
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { selectedFilter = filter },
@@ -806,7 +820,31 @@ private fun LibraryScreen(
                 )
             }
         }
-        if (visibleAssets.isEmpty()) {
+        if (selectedFilter == "全部" || selectedFilter == "测试案例") {
+            val demos = DemoCases.Kind.entries.filter { it.title.contains(search.trim(), ignoreCase = true) }
+            if (demos.isNotEmpty()) Text("内置测试案例", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            demos.forEach { kind ->
+                val thumbnail = remember(kind) {
+                    val image = DemoCases.create(kind).degraded
+                    Bitmap.createBitmap(image.pixels,image.width,image.height,Bitmap.Config.ARGB_8888).asImageBitmap()
+                }
+                Surface(color = Color.White, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(thumbnail, kind.title, modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp)))
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(kind.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("合成退化 · 已配对参考图", color = Muted, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = { onOpenDemo(kind) }, enabled = !busy) {
+                            Text("测试", color = accent)
+                        }
+                    }
+                }
+            }
+            if (selectedFilter == "测试案例" && demos.isEmpty()) Text("没有匹配的测试案例", color = Muted)
+        }
+        if (selectedFilter != "测试案例" && visibleAssets.isEmpty()) {
             Surface(color = Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().height(180.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text("▧", color = accent, fontSize = 38.sp)
@@ -818,7 +856,7 @@ private fun LibraryScreen(
                 }
             }
         } else {
-            visibleAssets.forEach { asset ->
+            (if (selectedFilter == "测试案例") emptyList() else visibleAssets).forEach { asset ->
                 val thumbnail = remember(asset.thumbnailPath) {
                     BitmapFactory.decodeFile(asset.thumbnailPath)?.asImageBitmap()
                 }
@@ -995,3 +1033,4 @@ private fun HistoryRow(item: HistoryItem, accent: Color, onOpen: () -> Unit, onD
         }
     }
 }
+
