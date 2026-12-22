@@ -1,5 +1,6 @@
 package com.echo.nightvision.data
 
+import com.echo.nightvision.processing.LuminanceSpace
 import com.echo.nightvision.processing.DenoiseMethod
 import com.echo.nightvision.processing.HslAdjustment
 import com.echo.nightvision.processing.ProcessParameters
@@ -28,6 +29,9 @@ fun encodeProcessParameters(parameters: ProcessParameters): String {
         .put("blue", curve(parameters.toneCurve.blue))
 
     return JSONObject()
+        .put("luminanceSpace",parameters.luminanceSpace.name)
+        .put("claheStrength",parameters.claheStrength)
+        .put("protectBlack",parameters.protectBlack)
         .put("brightness", parameters.brightness)
         .put("contrast", parameters.contrast)
         .put("denoise", parameters.denoise)
@@ -52,6 +56,11 @@ fun encodeProcessParameters(parameters: ProcessParameters): String {
         .put("denoiseDetail", parameters.denoiseDetail)
         .put("bilateralSpatialSigma", parameters.bilateralSpatialSigma)
         .put("bilateralRangeSigma", parameters.bilateralRangeSigma)
+        .put("homomorphicEnabled", parameters.homomorphicEnabled)
+        .put("homomorphicLow", parameters.homomorphicLow)
+        .put("homomorphicHigh", parameters.homomorphicHigh)
+        .put("homomorphicCutoff", parameters.homomorphicCutoff)
+        .put("homomorphicStrength", parameters.homomorphicStrength)
         .put("motionDeblurEnabled", parameters.motionDeblurEnabled)
         .put("motionLengthPx", parameters.motionLengthPx)
         .put("motionAngleDegrees", parameters.motionAngleDegrees)
@@ -107,6 +116,9 @@ fun decodeProcessParameters(raw: String?): ProcessParameters? {
             blue = readCurve("blue", identity.blue)
         )
         ProcessParameters(
+            luminanceSpace=runCatching { LuminanceSpace.valueOf(json.optString("luminanceSpace","YCBCR")) }.getOrDefault(LuminanceSpace.YCBCR),
+            claheStrength=json.optDouble("claheStrength",100.0).toFloat().coerceIn(0f,100f),
+            protectBlack=json.optBoolean("protectBlack",false),
             brightness = json.optDouble("brightness", 0.0).toFloat(),
             contrast = json.optDouble("contrast", 0.0).toFloat(),
             denoise = json.optDouble("denoise", 18.0).toFloat(),
@@ -133,6 +145,11 @@ fun decodeProcessParameters(raw: String?): ProcessParameters? {
             denoiseDetail = json.optDouble("denoiseDetail", 50.0).toFloat(),
             bilateralSpatialSigma = json.optDouble("bilateralSpatialSigma", 1.2).toFloat().coerceIn(0.7f, 3f),
             bilateralRangeSigma = json.optDouble("bilateralRangeSigma", 25.0).toFloat().coerceIn(2f, 100f),
+            homomorphicEnabled = json.optBoolean("homomorphicEnabled", false),
+            homomorphicLow = json.optDouble("homomorphicLow", 0.6).toFloat().coerceIn(0.2f, 1f),
+            homomorphicHigh = json.optDouble("homomorphicHigh", 1.2).toFloat().coerceIn(1f, 2f),
+            homomorphicCutoff = json.optDouble("homomorphicCutoff", 0.05).toFloat().coerceIn(0.01f, 0.25f),
+            homomorphicStrength = json.optDouble("homomorphicStrength", 70.0).toFloat().coerceIn(0f, 100f),
             motionDeblurEnabled = json.optBoolean("motionDeblurEnabled", false),
             motionLengthPx = json.optDouble("motionLengthPx", 12.0).toFloat().coerceIn(0.25f, 64f),
             motionAngleDegrees = json.optDouble("motionAngleDegrees", 0.0).toFloat().coerceIn(-90f, 90f),
@@ -154,3 +171,4 @@ fun decodeProcessParameters(raw: String?): ProcessParameters? {
         )
     }.getOrNull()
 }
+

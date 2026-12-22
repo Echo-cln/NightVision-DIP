@@ -75,7 +75,15 @@ data class ProcessParameters(
     val claheTiles: Int = 8,
     val whiteBalance: Boolean = false,
     val hslAdjustments: List<HslAdjustment> = defaultHslAdjustments(),
-    val toneCurve: ToneCurve = ToneCurve()
+    val toneCurve: ToneCurve = ToneCurve(),
+    val homomorphicEnabled: Boolean = false,
+    val homomorphicLow: Float = 0.6f,
+    val homomorphicHigh: Float = 1.2f,
+    val homomorphicCutoff: Float = 0.05f,
+    val homomorphicStrength: Float = 70f,
+    val luminanceSpace: LuminanceSpace = LuminanceSpace.YCBCR,
+    val claheStrength: Float = 100f,
+    val protectBlack: Boolean = false
 )
 
 data class ImageStats(
@@ -140,7 +148,8 @@ object ImageProcessor {
     fun process(source: PixelImage, mode: ProcessingMode, requested: ProcessParameters): ProcessResult {
         val started = System.nanoTime()
         val before = analyze(source)
-        val p = if (requested.auto) autoParameters(before, mode) else requested
+        val evidence = if (requested.auto) AutomaticRestoration.inspect(source, before) else null
+        val p = if (evidence != null) autoParameters(before, mode, evidence) else requested
         val output = source.pixels.copyOf()
         var processingSource = source
         val motionResult = if (mode == ProcessingMode.RESTORE && p.motionDeblurEnabled) {
@@ -165,14 +174,20 @@ object ImageProcessor {
             denoiseChroma(processingSource, output, p.colorDenoise.coerceIn(0f, 100f) / 100.0)
         }
 
+        val homomorphic = if (mode == ProcessingMode.RESTORE && p.homomorphicEnabled) {
+            HomomorphicFilter.restore(
+                PixelImage(source.width, source.height, output), p.homomorphicLow,
+                p.homomorphicHigh, p.homomorphicCutoff, p.homomorphicStrength
+            ).also { System.arraycopy(it.image.pixels, 0, output, 0, output.size) }
+        } else null
         val filtered = PixelImage(source.width, source.height, output)
         val localLumaClarity = if (p.clarity != 0f) localMeanLuma(filtered, 2) else null
         val localLumaTexture = if (p.texture != 0f) localMeanLuma(filtered, 1) else null
         val sharpenRadius = p.sharpenRadius.roundToInt().coerceIn(1, 3)
         val localLumaSharpen = if (p.sharpening != 0f) localMeanLuma(filtered, sharpenRadius) else null
-        val histogramLut = if (p.toneMethod == ToneMethod.HISTOGRAM_EQUALIZATION) histogramLut(filtered) else null
+        val histogramLut = if (p.toneMethod == ToneMethod.HISTOGRAM_EQUALIZATION) histogramLut(filtered, p.luminanceSpace) else null
         val claheMap = if (p.toneMethod == ToneMethod.CLAHE)
-            claheLuma(filtered, p.claheClipLimit, p.claheTiles) else null
+            claheLuma(filtered, p.claheClipLimit, p.claheTiles, p.luminanceSpace) else null
         val channelAverage = before.channelMeans.average()
         val wb = before.channelMeans.map { (channelAverage / max(1.0, it)).coerceIn(0.75, 1.3) }
         val gamma = p.gamma.coerceIn(0.2f, 3.0f).toDouble()
@@ -188,9 +203,11 @@ object ImageProcessor {
             var r = ((pixel ushr 16) and 255).toDouble()
             var g = ((pixel ushr 8) and 255).toDouble()
             var b = (pixel and 255).toDouble()
-            val originalY = luma(r, g, b)
-            var y = claheMap?.get(index)?.toDouble()
-                ?: histogramLut?.get(originalY.toInt().coerceIn(0, 255))?.toDouble()
+            val originalY = channelValue(pixel,p.luminanceSpace)
+            var y = claheMap?.get(index)?.toDouble()?.let {
+                originalY+(it-originalY)*p.claheStrength.coerceIn(0f,100f)/100.0
+            }
+                ?: histogramLut?.get(originalY.roundToInt().coerceIn(0, 255))?.toDouble()
                 ?: originalY
 
             y *= exposureGain
@@ -210,7 +227,9 @@ object ImageProcessor {
             y += p.curveMidtones.coerceIn(-100f, 100f) * 0.24 * midMask
             y += p.curveHighlights.coerceIn(-100f, 100f) * 0.28 * highlightMask
 
-            y = 255.0 * (y / 255.0).coerceIn(0.0, 1.0).pow(gamma)
+            val gammaIn=(y/255.0).coerceIn(0.0,1.0)
+            val toe=if(p.protectBlack && gamma<1.0) smoothstep(0.0,.06,gammaIn) else 1.0
+            y=255.0*(gammaIn+(gammaIn.pow(gamma)-gammaIn)*toe)
             y = (y - 128.0) * gain + 128.0
 
             val clarityResidual = if (localLumaClarity != null) originalY - localLumaClarity[index] else 0.0
@@ -223,10 +242,10 @@ object ImageProcessor {
             y += textureResidual * p.texture.coerceIn(-100f, 100f) / 100.0 * 0.30
             y += sharpenResidual * p.sharpening.coerceIn(0f, 150f) / 100.0 * detailFactor * 0.85 * sharpenMask
 
-            val tonalDelta = y - originalY
-            r += tonalDelta
-            g += tonalDelta
-            b += tonalDelta
+            val mapped=replaceChannel(pixel,y,p.luminanceSpace)
+            r=((mapped ushr 16) and 255).toDouble()
+            g=((mapped ushr 8) and 255).toDouble()
+            b=(mapped and 255).toDouble()
 
             if (p.whiteBalance) {
                 r *= 1.0 + (wb[0] - 1.0) * 0.7
@@ -288,9 +307,9 @@ object ImageProcessor {
             b *= vignetteFactor
 
             output[index] = (pixel and -0x1000000) or
-                (r.toInt().coerceIn(0, 255) shl 16) or
-                (g.toInt().coerceIn(0, 255) shl 8) or
-                b.toInt().coerceIn(0, 255)
+                (r.roundToInt().coerceIn(0, 255) shl 16) or
+                (g.roundToInt().coerceIn(0, 255) shl 8) or
+                b.roundToInt().coerceIn(0, 255)
         }
 
         val image = PixelImage(source.width, source.height, output)
@@ -315,8 +334,13 @@ object ImageProcessor {
                     else "当前工作分辨率下的运动长度不足 1 px；请增大原图模糊长度或使用更高分辨率输入"
                 ))
             } else if (mode == ProcessingMode.RESTORE) {
-                add(ProcessingStep("Wiener 运动模糊复原未启用", "请切换手动精修并启用 Wiener，指定运动长度与方向"))
+                add(ProcessingStep("Wiener 运动模糊复原未启用", if (requested.auto) "未检测到可靠的水平或垂直线性拖影，跳过反卷积" else "手动模式未启用 Wiener"))
             }
+            if (homomorphic?.applied == true) {
+                add(ProcessingStep("频域同态滤波",
+                    "低频增益 ${p.homomorphicLow}，高频增益 ${p.homomorphicHigh}，截止频率 ${p.homomorphicCutoff} cycles/pixel；FFT ${homomorphic.fftWidth}×${homomorphic.fftHeight}"))
+            }
+            add(ProcessingStep("亮度通道", p.luminanceSpace.label))
             if (p.toneMethod == ToneMethod.HISTOGRAM_EQUALIZATION) {
                 add(ProcessingStep("亮度直方图均衡化", "基于灰度累计分布进行全局映射"))
             } else if (p.toneMethod == ToneMethod.CLAHE) {
@@ -360,27 +384,43 @@ object ImageProcessor {
         return ProcessResult(image, report)
     }
 
-    private fun autoParameters(stats: ImageStats, mode: ProcessingMode): ProcessParameters {
-        val strength = ((125.0 - stats.mean) * 0.75).toInt().coerceIn(3, 85)
-        val contrast = when {
-            stats.highlightPercent > 5 -> 8f
-            stats.deviation < 35.0 -> 24f
-            else -> 14f
+    private fun autoParameters(stats: ImageStats, mode: ProcessingMode, e: AutomaticRestoration.Evidence): ProcessParameters {
+        val restore = mode == ProcessingMode.RESTORE
+        val dark = stats.mean < 95 && stats.darkPercent > 15
+        val residual = stats.residualReference ?: 0.0
+        val motion = if (restore) e.motion else null
+        val impulse = e.impulseFraction > .012
+        val cast = stats.channelMeans.maxOrNull()!! - stats.channelMeans.minOrNull()!! > 18
+        val noise = when {
+            impulse -> 100f
+            residual > 7 -> 70f
+            residual > 3 -> 45f
+            else -> 0f
         }
-        val denoise = if ((stats.residualReference ?: 0.0) > 4.0) 36f else 18f
+        val adaptiveTone = !restore && !dark && stats.deviation in 5.0..30.0
         return ProcessParameters(
-            brightness = strength.toFloat(),
-            contrast = contrast,
-            denoise = denoise,
-            saturation = if (mode == ProcessingMode.RESTORE) 106f else 100f,
-            temperature = 0f,
-            denoiseMethod = DenoiseMethod.GAUSSIAN,
+            brightness = if (dark) ((105.0 - stats.mean) * .45).toFloat().coerceIn(0f,48f) else 0f,
+            contrast = if (dark && stats.highlightPercent < 5) 8f else 0f,
+            denoise = noise,
+            denoiseDetail = if (impulse) 0f else 35f,
+            colorDenoise = if (e.colorNoise > 14) 75f else 0f,
+            denoiseMethod = if (impulse) DenoiseMethod.MEDIAN else DenoiseMethod.GAUSSIAN,
             auto = false,
-            exposure = if (stats.mean < 65.0) 0.35f else 0f,
-            shadows = if (stats.darkPercent > 35) 18f else 8f,
-            highlights = if (stats.highlightPercent > 8) -16f else 0f,
-            gamma = 1f,
-            whiteBalance = mode == ProcessingMode.RESTORE
+            gamma = if (dark) .72f else 1f,
+            exposure = if (dark && stats.mean < 55) .30f else 0f,
+            highlights = if (dark && stats.highlightPercent > 8) -12f else 0f,
+            toneMethod = if (adaptiveTone) ToneMethod.CLAHE else ToneMethod.GAMMA,
+            claheStrength = 45f,
+            protectBlack = true,
+            whiteBalance = cast && stats.channelMeans.minOrNull()!! > 10.0,
+            homomorphicEnabled = restore && motion == null && e.unevenLight,
+            homomorphicHigh = 1.1f,
+            homomorphicStrength = 65f,
+            motionDeblurEnabled = motion != null,
+            motionLengthPx = motion?.length ?: 12f,
+            motionAngleDegrees = motion?.angle ?: 0f,
+            wienerRegularization = motion?.regularization ?: .01f,
+            motionStrength = 100f
         )
     }
 
@@ -390,7 +430,7 @@ object ImageProcessor {
      * Tile mappings are bilinearly interpolated to avoid block seams.
      * Unlike a cosmetic slider, this computes actual local tone mappings.
      */
-    private fun claheLuma(image: PixelImage, clipLimit: Float, requestedTiles: Int): FloatArray {
+    private fun claheLuma(image: PixelImage, clipLimit: Float, requestedTiles: Int, space: LuminanceSpace): FloatArray {
         val width = image.width
         val height = image.height
         val cols = requestedTiles.coerceIn(2, 16).coerceAtMost(width)
@@ -401,7 +441,7 @@ object ImageProcessor {
             val r = (px ushr 16) and 255
             val g = (px ushr 8) and 255
             val b = px and 255
-            bins[i] = luma(r.toDouble(), g.toDouble(), b.toDouble()).toInt().coerceIn(0, 255)
+            bins[i] = channelValue(px,space).roundToInt().coerceIn(0,255)
         }
         val maps = Array(cols * rows) { FloatArray(256) }
         for (ty in 0 until rows) {
@@ -471,15 +511,11 @@ object ImageProcessor {
         return result
     }
 
-    private fun histogramLut(source: PixelImage): IntArray {
+    private fun histogramLut(source: PixelImage, space: LuminanceSpace): IntArray {
         val histogram = IntArray(256)
         source.pixels.forEach { pixel ->
-            val y = luma(
-                ((pixel ushr 16) and 255).toDouble(),
-                ((pixel ushr 8) and 255).toDouble(),
-                (pixel and 255).toDouble()
-            )
-            histogram[y.toInt().coerceIn(0, 255)]++
+            val y = channelValue(pixel,space)
+            histogram[y.roundToInt().coerceIn(0, 255)]++
         }
         val first = histogram.indexOfFirst { it > 0 }.coerceAtLeast(0)
         val cdfMin = histogram[first]
@@ -636,8 +672,8 @@ object ImageProcessor {
             val g = yy - 0.344136 * (nextCb - 128.0) - 0.714136 * (nextCr - 128.0)
             val b = yy + 1.772 * (nextCb - 128.0)
             output[index] = (pixel and -0x1000000) or
-                (r.toInt().coerceIn(0, 255) shl 16) or
-                (g.toInt().coerceIn(0, 255) shl 8) or b.toInt().coerceIn(0, 255)
+                (r.roundToInt().coerceIn(0, 255) shl 16) or
+                (g.roundToInt().coerceIn(0, 255) shl 8) or b.toInt().coerceIn(0, 255)
         }
     }
 
@@ -726,3 +762,4 @@ object ImageProcessor {
         return if (count == 0) null else total / count
     }
 }
+

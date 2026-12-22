@@ -66,6 +66,8 @@ import com.echo.nightvision.data.HistoryItem
 import com.echo.nightvision.data.ImageAsset
 import com.echo.nightvision.processing.DenoiseMethod
 import com.echo.nightvision.processing.ImageStats
+import com.echo.nightvision.processing.QualityComparison
+import com.echo.nightvision.processing.DemoCases
 import com.echo.nightvision.processing.PixelImage
 import com.echo.nightvision.processing.ProcessParameters
 import com.echo.nightvision.processing.ProcessingMode
@@ -105,6 +107,12 @@ fun NightVisionApp(
     viewMode: ImageViewMode,
     split: Float,
     message: String?,
+    qualityReferenceName: String?,
+    qualityComparison: QualityComparison?,
+    qualityError: String?,
+    qualityBusy: Boolean,
+    onPickReference: () -> Unit,
+    onClearReference: () -> Unit,
     onTheme: (AppThemeChoice) -> Unit,
     onAutoProcessOnImportChange: (Boolean) -> Unit,
     onExportQualityChange: (Int) -> Unit,
@@ -124,7 +132,9 @@ fun NightVisionApp(
     onDeleteAsset: (ImageAsset) -> Unit,
     onToggleFavorite: (ImageAsset) -> Unit,
     onDeleteHistory: (HistoryItem) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onOpenDemo: (DemoCases.Kind) -> Unit = {},
+    onOpenAssetInMode: ((ImageAsset, ProcessingMode) -> Unit)? = null
 ) {
     val accent = when (theme) {
         AppThemeChoice.GREEN -> Green
@@ -152,10 +162,11 @@ fun NightVisionApp(
             AppScreen.CAMERA -> CameraScreen(lifecycleOwner, { onScreen(AppScreen.EDITOR) }, onCameraPhoto)
             AppScreen.EDITOR -> EditorScreen(
                 Modifier.padding(padding), mode, source, result, report, parameters, busy,
-                accent, viewMode, split, message, onScreen, onPick, onCamera, onProcess,
-                onParameters, onViewMode, onSplit, onSave, onSaveRecord
+                accent, viewMode, split, message, qualityReferenceName, qualityComparison,
+                qualityError, qualityBusy, onPickReference, onClearReference,
+                onScreen, onPick, onCamera, onProcess, onParameters, onViewMode, onSplit, onSave, onSaveRecord
             )
-            AppScreen.LIBRARY -> LibraryScreen(Modifier.padding(padding), assets, accent, onOpenAsset, onDeleteAsset, onToggleFavorite)
+            AppScreen.LIBRARY -> LibraryScreen(Modifier.padding(padding), assets, accent, onOpenAsset, onDeleteAsset, onToggleFavorite, onOpenDemo, busy, onOpenAssetInMode)
             AppScreen.HISTORY -> HistoryScreen(Modifier.padding(padding), history, accent, onOpenHistory, onDeleteHistory, onClearHistory)
             AppScreen.PROFILE -> ProfileScreen(Modifier.padding(padding), theme, onTheme, accent, history.size, assets.size, libraryStorageBytes, autoProcessOnImport, exportQuality, onAutoProcessOnImportChange, onExportQualityChange)
         }
@@ -269,6 +280,12 @@ private fun EditorScreen(
     viewMode: ImageViewMode,
     split: Float,
     message: String?,
+    qualityReferenceName: String?,
+    qualityComparison: QualityComparison?,
+    qualityError: String?,
+    qualityBusy: Boolean,
+    onPickReference: () -> Unit,
+    onClearReference: () -> Unit,
     onScreen: (AppScreen) -> Unit,
     onPick: () -> Unit,
     onCamera: () -> Unit,
@@ -343,7 +360,7 @@ private fun EditorScreen(
 
             ImageComparison(
                 source, result, if (result == null) ImageViewMode.ORIGINAL else viewMode,
-                split, onSplit, onViewMode
+                split, onSplit, onViewMode, restoration = mode == ProcessingMode.RESTORE
             )
 
             // Photo preview remains visible; only the controls and diagnostics scroll.
@@ -374,8 +391,6 @@ private fun EditorScreen(
                         shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text("系统推荐参数", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("根据亮度、暗部、高光及平坦区域噪声参考值自动匹配处理策略。",
-                                color = Muted, fontSize = 11.sp)
                             if (report != null) {
                                 val effective = report.effectiveParameters
                                 Text(
@@ -389,6 +404,18 @@ private fun EditorScreen(
                                         "  ·  降噪 " + effective.denoise.toInt() + "%",
                                     color = Ink, fontSize = 11.sp
                                 )
+                                if (mode == ProcessingMode.RESTORE) {
+                                    Text(if (effective.motionDeblurEnabled)
+                                        "Wiener · ${effective.motionLengthPx.toInt()} px · ${effective.motionAngleDegrees.toInt()}°"
+                                    else "Wiener · 未检测到可靠直线拖影", color = Ink, fontSize = 11.sp)
+                                    if (effective.homomorphicEnabled) Text("同态滤波", color = Ink, fontSize = 11.sp)
+                                }
+                                if (effective.whiteBalance) Text("白平衡已启用", color = Ink, fontSize = 11.sp)
+                                if (effective.colorDenoise > 0f) Text("YCbCr 色度降噪", color = Ink, fontSize = 11.sp)
+                                if (effective.denoise > 0f) Text("降噪 · " + when(effective.denoiseMethod) {
+                                    com.echo.nightvision.processing.DenoiseMethod.MEDIAN -> "中值滤波"
+                                    else -> "高斯滤波"
+                                }, color = Ink, fontSize = 11.sp)
                             } else {
                                 Button(onClick = onProcess, enabled = !busy,
                                     colors = ButtonDefaults.buttonColors(containerColor = accent)) {
@@ -413,25 +440,37 @@ private fun EditorScreen(
                         Text(if (detailsExpanded) "收起 ˄" else "查看 ˅", color = accent, fontSize = 11.sp)
                     }
                 }
-                if (detailsExpanded && report != null) {
-                    StatsCard(report, accent)
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(17.dp)) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Text("实际执行步骤", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            report.steps.forEachIndexed { index, step ->
-                                Row(verticalAlignment = Alignment.Top) {
-                                    Text((index + 1).toString(), color = accent,
-                                        fontWeight = FontWeight.SemiBold, modifier = Modifier.width(22.dp))
-                                    Column {
-                                        Text(step.name, color = Ink, fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium)
-                                        Text(step.detail, color = Muted, fontSize = 10.sp)
+                if (detailsExpanded) {
+                    if (report != null) StatsCard(report, accent, mode == ProcessingMode.RESTORE)
+                    if (mode == ProcessingMode.RESTORE) RestorationLabPanel(source, result, busy, accent)
+                    QualityEvaluationCard(
+                        referenceName = qualityReferenceName,
+                        comparison = qualityComparison,
+                        error = qualityError,
+                        busy = qualityBusy,
+                        accent = accent,
+                        onPickReference = onPickReference,
+                        onClearReference = onClearReference
+                    )
+                    if (report != null) {
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White),
+                            shape = RoundedCornerShape(17.dp)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Text("实际执行步骤", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                report.steps.forEachIndexed { index, step ->
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        Text((index + 1).toString(), color = accent,
+                                            fontWeight = FontWeight.SemiBold, modifier = Modifier.width(22.dp))
+                                        Column {
+                                            Text(step.name, color = Ink, fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium)
+                                            Text(step.detail, color = Muted, fontSize = 10.sp)
+                                        }
                                     }
                                 }
+                                HorizontalDivider(color = Line)
+                                Text("本次计算耗时 " + report.elapsedMillis + " ms", color = Muted, fontSize = 10.sp)
                             }
-                            HorizontalDivider(color = Line)
-                            Text("本次计算耗时 " + report.elapsedMillis + " ms", color = Muted, fontSize = 10.sp)
                         }
                     }
                 }
@@ -457,13 +496,102 @@ private fun EditorScreen(
 }
 
 @Composable
+private fun QualityEvaluationCard(
+    referenceName: String?,
+    comparison: QualityComparison?,
+    error: String?,
+    busy: Boolean,
+    accent: Color,
+    onPickReference: () -> Unit,
+    onClearReference: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        shape = RoundedCornerShape(17.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("参考图质量评价", color = Ink, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (busy) Text("计算中…", color = accent, fontSize = 10.sp)
+            }
+            Text(
+                "选择同一场景、同尺寸且像素对齐的清晰参考图。系统将比较原图与处理结果相对参考图的 PSNR 和 SSIM。",
+                color = Muted, fontSize = 10.sp, lineHeight = 15.sp
+            )
+            if (referenceName != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("参考图：$referenceName", color = Ink, fontSize = 10.sp,
+                        modifier = Modifier.weight(1f), maxLines = 1)
+                    TextButton(onClick = onClearReference) {
+                        Text("移除", color = Color(0xFF9A4C4C), fontSize = 10.sp)
+                    }
+                }
+            }
+            if (comparison != null) {
+                QualityMetricRow(
+                    "PSNR · RGB",
+                    formatPsnr(comparison.before.psnrDb),
+                    comparison.after?.let { formatPsnr(it.psnrDb) } ?: "尚无处理结果"
+                )
+                QualityMetricRow(
+                    "SSIM · Y 8×8",
+                    String.format(java.util.Locale.getDefault(), "%.4f", comparison.before.ssim8x8),
+                    comparison.after?.let {
+                        String.format(java.util.Locale.getDefault(), "%.4f", it.ssim8x8)
+                    } ?: "尚无处理结果"
+                )
+                QualityMetricRow(
+                    "MSE · RGB",
+                    String.format(java.util.Locale.getDefault(), "%.2f", comparison.before.mseRgb),
+                    comparison.after?.let {
+                        String.format(java.util.Locale.getDefault(), "%.2f", it.mseRgb)
+                    } ?: "尚无处理结果"
+                )
+                Text("PSNR 越高越好；SSIM 越接近 1 越好；MSE 越低越好。", color = Muted, fontSize = 10.sp)
+            }
+            if (error != null) {
+                Text(error, color = Color(0xFF9A4C4C), fontSize = 10.sp, lineHeight = 15.sp)
+            }
+            OutlinedButton(onClick = onPickReference, modifier = Modifier.fillMaxWidth()) {
+                Text(if (referenceName == null) "选择清晰参考图" else "更换参考图", color = accent, fontSize = 11.sp)
+            }
+            Text(
+                "SSIM 使用 8×8 非重叠亮度窗口；尺寸不一致或未配准的图片不会自动缩放计算。无干净真值时，不应将原图与增强图之间的 PSNR/SSIM 当作画质提升证据。",
+                color = Muted, fontSize = 9.sp, lineHeight = 14.sp
+            )
+        }
+    }
+}
+
+private fun formatPsnr(value: Double): String =
+    if (value.isInfinite()) "∞ dB"
+    else String.format(java.util.Locale.getDefault(), "%.2f dB", value)
+
+@Composable
+private fun QualityMetricRow(label: String, before: String, after: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+        Column(horizontalAlignment = Alignment.End) {
+            Text("原图  $before", color = Muted, fontSize = 10.sp)
+            Text("处理后  $after", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun ImageComparison(
     source: PixelImage,
     result: PixelImage?,
     mode: ImageViewMode,
     split: Float,
     onSplit: (Float) -> Unit,
-    onViewMode: (ImageViewMode) -> Unit
+    onViewMode: (ImageViewMode) -> Unit,
+    restoration: Boolean = false
 ) {
     val originalBitmap = remember(source) {
         Bitmap.createBitmap(source.pixels, source.width, source.height, Bitmap.Config.ARGB_8888).asImageBitmap()
@@ -471,17 +599,21 @@ private fun ImageComparison(
     val resultBitmap = remember(result) {
         result?.let { Bitmap.createBitmap(it.pixels, it.width, it.height, Bitmap.Config.ARGB_8888).asImageBitmap() }
     }
+    var held by remember(source, result, mode) { mutableStateOf(false) }
+    val displayMode = if (restoration && held) {
+        if (mode == ImageViewMode.ORIGINAL) ImageViewMode.RESULT else ImageViewMode.ORIGINAL
+    } else mode
     val latestOnSplit = rememberUpdatedState(onSplit)
     val latestOnViewMode = rememberUpdatedState(onViewMode)
     Surface(color = Color(0xFF172522), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().height(265.dp)) {
         Box(Modifier.fillMaxSize()) {
-            when (mode) {
+            when (displayMode) {
                 ImageViewMode.ORIGINAL -> Image(originalBitmap, "原图", modifier = Modifier.fillMaxSize())
                 ImageViewMode.RESULT -> if (resultBitmap != null) {
                     Image(
                         resultBitmap,
                         "处理结果",
-                        modifier = Modifier.fillMaxSize().pointerInput(resultBitmap) {
+                        modifier = if (restoration) Modifier.fillMaxSize() else Modifier.fillMaxSize().pointerInput(resultBitmap) {
                             detectTapGestures(
                                 onLongPress = { latestOnViewMode.value(ImageViewMode.ORIGINAL) },
                                 onPress = {
@@ -544,6 +676,19 @@ private fun ImageComparison(
                             Text("⇄", color = Color.White, fontSize = 20.sp)
                         }
                     }
+                    if (restoration) Surface(
+                        color = Color.Black.copy(alpha = 0.62f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.pointerInput(source, result, mode) {
+                            detectTapGestures(onPress = {
+                                held = true
+                                try { tryAwaitRelease() } finally { held = false }
+                            })
+                        }
+                    ) {
+                        Text(if (mode == ImageViewMode.ORIGINAL) "按住看效果" else "按住看原图",
+                            color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp))
+                    }
                     Surface(
                         onClick = { onViewMode(if (mode == ImageViewMode.ORIGINAL) ImageViewMode.RESULT else ImageViewMode.ORIGINAL) },
                         color = Color.Black.copy(alpha = 0.62f),
@@ -581,7 +726,7 @@ private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointR
 }
 
 @Composable
-private fun StatsCard(report: ProcessingReport, accent: Color) {
+private fun StatsCard(report: ProcessingReport, accent: Color, restoration: Boolean = false) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(17.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text("图像分析", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -591,10 +736,14 @@ private fun StatsCard(report: ProcessingReport, accent: Color) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Stat("高光比例", report.original.highlightPercent.toString() + "%", accent, Modifier.weight(1f))
-                Stat("噪声参考", report.original.residualReference?.let { String.format(java.util.Locale.getDefault(), "%.2f", it) } ?: "不可估计", accent, Modifier.weight(1f))
+                Stat("噪声参考", (if (restoration) listOf(report.original.residualReference, report.processed.residualReference) else listOf(report.original.residualReference)).joinToString(" → ") { value -> value?.let { String.format(java.util.Locale.getDefault(), "%.2f", it) } ?: "不可估计" }, accent, Modifier.weight(1f))
             }
             Text("原图亮度分布", color = Muted, fontSize = 10.sp)
             Histogram(report.original, accent)
+            if (restoration) {
+                Text("处理后亮度分布", color = Muted, fontSize = 10.sp)
+                Histogram(report.processed, accent)
+            }
             Text("噪声参考值为平坦区域残差估计，不等同于噪声真值。", color = Muted, fontSize = 10.sp)
         }
     }
@@ -629,7 +778,10 @@ private fun LibraryScreen(
     accent: Color,
     onOpen: (ImageAsset) -> Unit,
     onDelete: (ImageAsset) -> Unit,
-    onToggleFavorite: (ImageAsset) -> Unit
+    onToggleFavorite: (ImageAsset) -> Unit,
+    onOpenDemo: (DemoCases.Kind) -> Unit,
+    busy: Boolean,
+    onOpenAssetInMode: ((ImageAsset, ProcessingMode) -> Unit)?
 ) {
     var search by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("全部") }
@@ -662,7 +814,7 @@ private fun LibraryScreen(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("全部", "原图", "处理结果", "收藏").forEach { filter ->
+            listOf("全部", "测试案例", "原图", "处理结果", "收藏").forEach { filter ->
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { selectedFilter = filter },
@@ -670,7 +822,31 @@ private fun LibraryScreen(
                 )
             }
         }
-        if (visibleAssets.isEmpty()) {
+        if (selectedFilter == "全部" || selectedFilter == "测试案例") {
+            val demos = DemoCases.Kind.entries.filter { it.title.contains(search.trim(), ignoreCase = true) }
+            if (demos.isNotEmpty()) Text("内置测试案例", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            demos.forEach { kind ->
+                val thumbnail = remember(kind) {
+                    val image = DemoCases.create(kind).degraded
+                    Bitmap.createBitmap(image.pixels,image.width,image.height,Bitmap.Config.ARGB_8888).asImageBitmap()
+                }
+                Surface(color = Color.White, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(thumbnail, kind.title, modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp)))
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(kind.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("合成退化 · 已配对参考图", color = Muted, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = { onOpenDemo(kind) }, enabled = !busy) {
+                            Text("测试", color = accent)
+                        }
+                    }
+                }
+            }
+            if (selectedFilter == "测试案例" && demos.isEmpty()) Text("没有匹配的测试案例", color = Muted)
+        }
+        if (selectedFilter != "测试案例" && visibleAssets.isEmpty()) {
             Surface(color = Color.White, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().height(180.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text("▧", color = accent, fontSize = 38.sp)
@@ -682,7 +858,7 @@ private fun LibraryScreen(
                 }
             }
         } else {
-            visibleAssets.forEach { asset ->
+            (if (selectedFilter == "测试案例") emptyList() else visibleAssets).forEach { asset ->
                 val thumbnail = remember(asset.thumbnailPath) {
                     BitmapFactory.decodeFile(asset.thumbnailPath)?.asImageBitmap()
                 }
@@ -700,7 +876,12 @@ private fun LibraryScreen(
                             Text(asset.title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
                             Text(asset.sourceType + " · " + asset.width + "×" + asset.height, color = Muted, fontSize = 9.sp)
                             Text(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(asset.timestamp)), color = Muted, fontSize = 9.sp)
-                            TextButton(onClick = { onOpen(asset) }) { Text("打开编辑", color = accent, fontSize = 11.sp) }
+                            Row {
+                                TextButton(onClick = { onOpen(asset) }, enabled = !busy) { Text("增强", color = accent, fontSize = 11.sp) }
+                                if (onOpenAssetInMode != null) TextButton(onClick = { onOpenAssetInMode(asset, ProcessingMode.RESTORE) }, enabled = !busy) {
+                                    Text("复原", color = accent, fontSize = 11.sp)
+                                }
+                            }
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             TextButton(onClick = { onToggleFavorite(asset) }) {
@@ -859,3 +1040,4 @@ private fun HistoryRow(item: HistoryItem, accent: Color, onOpen: () -> Unit, onD
         }
     }
 }
+

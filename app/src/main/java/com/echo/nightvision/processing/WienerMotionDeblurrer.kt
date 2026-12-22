@@ -161,7 +161,7 @@ object WienerMotionDeblurrer {
         )
     }
 
-    private fun fft2d(
+    internal fun fft2d(
         real: FloatArray,
         imaginary: FloatArray,
         width: Int,
@@ -246,7 +246,7 @@ object WienerMotionDeblurrer {
         }
     }
 
-    private fun sampleSourceLuma(source: PixelImage, x: Double, y: Double): Float {
+    internal fun sampleSourceLuma(source: PixelImage, x: Double, y: Double): Float {
         val clampedX = x.coerceIn(0.0, (source.width - 1).toDouble())
         val clampedY = y.coerceIn(0.0, (source.height - 1).toDouble())
         val x0 = floor(clampedX).toInt()
@@ -263,7 +263,7 @@ object WienerMotionDeblurrer {
             (c * (1.0 - wx) + d * wx) * wy).toFloat()
     }
 
-    private fun sampleField(values: FloatArray, width: Int, height: Int, x: Double, y: Double): Double {
+    internal fun sampleField(values: FloatArray, width: Int, height: Int, x: Double, y: Double): Double {
         val clampedX = x.coerceIn(0.0, (width - 1).toDouble())
         val clampedY = y.coerceIn(0.0, (height - 1).toDouble())
         val x0 = floor(clampedX).toInt()
@@ -289,14 +289,14 @@ object WienerMotionDeblurrer {
     private fun luma(red: Int, green: Int, blue: Int): Double =
         0.2126 * red + 0.7152 * green + 0.0722 * blue
 
-    private fun reflectIndex(index: Int, size: Int): Int {
+    internal fun reflectIndex(index: Int, size: Int): Int {
         if (size <= 1) return 0
         val period = 2 * size - 2
         val wrapped = ((index % period) + period) % period
         return if (wrapped < size) wrapped else period - wrapped
     }
 
-    private fun nextPowerOfTwo(value: Int): Int {
+    internal fun nextPowerOfTwo(value: Int): Int {
         var result = 1
         while (result < value) result = result shl 1
         return result

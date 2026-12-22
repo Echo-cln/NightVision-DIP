@@ -25,7 +25,10 @@ import com.echo.nightvision.data.ImageAsset
 import com.echo.nightvision.data.ImageLibraryStore
 import com.echo.nightvision.data.encodeProcessParameters
 import com.echo.nightvision.data.decodeProcessParameters
+import com.echo.nightvision.processing.DemoCases
 import com.echo.nightvision.processing.ImageProcessor
+import com.echo.nightvision.processing.ImageQualityEvaluator
+import com.echo.nightvision.processing.QualityComparison
 import com.echo.nightvision.processing.PixelImage
 import com.echo.nightvision.processing.ProcessParameters
 import com.echo.nightvision.processing.ProcessingMode
@@ -72,9 +75,74 @@ class MainActivity : ComponentActivity() {
                 var viewMode by remember { mutableStateOf(ImageViewMode.RESULT) }
                 var split by remember { mutableStateOf(0.5f) }
                 var message by remember { mutableStateOf<String?>(null) }
+                var qualityReference by remember { mutableStateOf<PixelImage?>(null) }
+                var qualityReferenceName by remember { mutableStateOf<String?>(null) }
+                var qualityComparison by remember { mutableStateOf<QualityComparison?>(null) }
+                var qualityError by remember { mutableStateOf<String?>(null) }
+                var qualityBusy by remember { mutableStateOf(false) }
+                var qualityVersion by remember { mutableStateOf(0) }
                 var previewJob by remember { mutableStateOf<Job?>(null) }
                 var previewVersion by remember { mutableStateOf(0) }
                 val scope = rememberCoroutineScope()
+
+                fun clearQualityReference() {
+                    qualityVersion += 1
+                    qualityReference = null
+                    qualityReferenceName = null
+                    qualityComparison = null
+                    qualityError = null
+                    qualityBusy = false
+                }
+
+                suspend fun refreshQuality(
+                    reference: PixelImage?,
+                    original: PixelImage?,
+                    processed: PixelImage?
+                ) {
+                    val version = qualityVersion + 1
+                    qualityVersion = version
+                    if (reference == null) {
+                        qualityComparison = null
+                        qualityError = null
+                        qualityBusy = false
+                        return
+                    }
+                    if (original == null) {
+                        qualityComparison = null
+                        qualityError = "请先打开待处理图片。"
+                        qualityBusy = false
+                        return
+                    }
+                    if (reference.width != original.width || reference.height != original.height) {
+                        qualityComparison = null
+                        qualityError = "参考图为 " + reference.width + "×" + reference.height +
+                            "，当前图为 " + original.width + "×" + original.height +
+                            "。PSNR/SSIM 要求同尺寸且像素对齐；请选取对应的清晰参考图。"
+                        qualityBusy = false
+                        return
+                    }
+                    qualityBusy = true
+                    qualityError = null
+                    try {
+                        val comparison = withContext(Dispatchers.Default) {
+                            QualityComparison(
+                                before = ImageQualityEvaluator.evaluate(reference, original),
+                                after = processed?.let { ImageQualityEvaluator.evaluate(reference, it) }
+                            )
+                        }
+                        if (version == qualityVersion) {
+                            qualityComparison = comparison
+                            qualityError = null
+                        }
+                    } catch (error: Exception) {
+                        if (version == qualityVersion) {
+                            qualityComparison = null
+                            qualityError = error.message ?: "质量评价计算失败。"
+                        }
+                    } finally {
+                        if (version == qualityVersion) qualityBusy = false
+                    }
+                }
 
                 fun loadImage(uri: Uri, sourceType: String = "导入图片") {
                     scope.launch {
@@ -89,6 +157,7 @@ class MainActivity : ComponentActivity() {
                             }
                             assets = listOf(asset) + assets.filterNot { it.id == asset.id }
                             libraryStorageBytes = withContext(Dispatchers.IO) { ImageLibraryStore.storageBytes(this@MainActivity) }
+                            clearQualityReference()
                             currentAssetPath = asset.imagePath
                             source = image
                             params = if (autoProcessOnImport) ProcessParameters() else ProcessParameters(auto = false)
@@ -114,9 +183,61 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun openLibraryAsset(asset: ImageAsset, targetMode: ProcessingMode) {
+                        scope.launch {
+                            if (busy) return@launch
+                            busy = true
+                            previewJob?.cancel()
+                            previewVersion += 1
+                            try {
+                                val image = withContext(Dispatchers.IO) { ImageLibraryStore.load(asset) }
+                                if (image != null) {
+                                    clearQualityReference()
+                                    currentAssetPath = asset.imagePath
+                                    source = image
+                                    mode = targetMode
+                                    params = ProcessParameters()
+                                    val processed = withContext(Dispatchers.Default) {
+                                        ImageProcessor.process(image, mode, ProcessParameters())
+                                    }
+                                    result = processed.image
+                                    report = processed.report
+                                    viewMode = ImageViewMode.RESULT
+                                    refreshQuality(null, image, processed.image)
+                                    screen = AppScreen.EDITOR
+                                    message = null
+                                } else {
+                                    message = "图片文件已不存在或无法读取。"
+                                }
+                            } catch (error: Exception) {
+                                message = error.message ?: "无法打开图片。"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                }
+
                 val photoPicker = rememberLauncherForActivityResult(
                     ActivityResultContracts.PickVisualMedia()
                 ) { uri -> if (uri != null) loadImage(uri) }
+
+                val referencePicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.PickVisualMedia()
+                ) { uri ->
+                    if (uri != null) scope.launch {
+                        clearQualityReference()
+                        try {
+                            val reference = withContext(Dispatchers.IO) { decodeImage(uri) }
+                            qualityReference = reference
+                            qualityReferenceName = importedImageName(uri)
+                            refreshQuality(reference, source, result)
+                        } catch (error: Exception) {
+                            qualityComparison = null
+                            qualityError = error.message ?: "参考图读取失败。"
+                            qualityBusy = false
+                        }
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     history = withContext(Dispatchers.IO) { HistoryStore.list(this@MainActivity) }
@@ -142,6 +263,12 @@ class MainActivity : ComponentActivity() {
                     viewMode = viewMode,
                     split = split,
                     message = message,
+                    qualityReferenceName = qualityReferenceName,
+                    qualityComparison = qualityComparison,
+                    qualityError = qualityError,
+                    qualityBusy = qualityBusy,
+                    onPickReference = { referencePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onClearReference = { clearQualityReference() },
                     onTheme = {
                         theme = it
                         getSharedPreferences("nightvision_settings", MODE_PRIVATE)
@@ -174,6 +301,7 @@ class MainActivity : ComponentActivity() {
                                     result = processed.image
                                     report = processed.report
                                     viewMode = ImageViewMode.RESULT
+                                    refreshQuality(qualityReference, input, processed.image)
                                 }
                             }
                         }
@@ -197,6 +325,7 @@ class MainActivity : ComponentActivity() {
                                     result = processed.image
                                     report = processed.report
                                     viewMode = ImageViewMode.RESULT
+                                    refreshQuality(qualityReference, input, processed.image)
                                     message = "处理完成。原图保持独立，结果可单独导出或保存记录。"
                                 } catch (error: Exception) {
                                     message = error.message ?: "图像处理失败，请重试。"
@@ -223,9 +352,7 @@ class MainActivity : ComponentActivity() {
                                     val previewParameters = if (
                                         mode == ProcessingMode.RESTORE && next.motionDeblurEnabled
                                     ) {
-                                        val fullResolutionScale = minOf(
-                                            1f, 896f / maxOf(input.width, input.height)
-                                        )
+                                        val fullResolutionScale = maxOf(previewInput.width, previewInput.height).toFloat() / maxOf(input.width, input.height)
                                         next.copy(motionLengthPx = next.motionLengthPx * fullResolutionScale)
                                     } else next
                                     val preview = withContext(Dispatchers.Default) {
@@ -234,7 +361,7 @@ class MainActivity : ComponentActivity() {
                                     if (version != previewVersion) return@launch
                                     result = preview.image
                                     report = preview.report
-                                    viewMode = ImageViewMode.RESULT
+                                    if (viewMode == ImageViewMode.ORIGINAL) viewMode = ImageViewMode.RESULT
                                     delay(280)
                                     val full = withContext(Dispatchers.Default) {
                                         ImageProcessor.process(input, mode, next)
@@ -242,11 +369,18 @@ class MainActivity : ComponentActivity() {
                                     if (version == previewVersion) {
                                         result = full.image
                                         report = full.report
+                                        refreshQuality(qualityReference, input, full.image)
                                     }
                                 } catch (_: kotlinx.coroutines.CancellationException) {
                                     // A newer slider value superseded this preview.
                                 } catch (error: Exception) {
-                                    if (version == previewVersion) message = error.message ?: "实时预览失败。"
+                                    if (version == previewVersion) {
+                                        message = error.message ?: "实时预览失败。"
+                                        if (mode == ProcessingMode.RESTORE) {
+                                            result = null
+                                            report = null
+                                        }
+                                    }
                                 } finally {
                                     if (version == previewVersion) busy = false
                                 }
@@ -269,8 +403,11 @@ class MainActivity : ComponentActivity() {
                                             mode.name,
                                             original,
                                             processed,
-                                            "本次参数已结构化保存",
-                                            encodeProcessParameters(params),
+                                            if (mode == ProcessingMode.RESTORE) {
+                                                report?.steps?.joinToString("；") { it.name + "：" + it.detail }
+                                                    ?: "已恢复历史复原参数"
+                                            } else "本次参数已结构化保存",
+                                            encodeProcessParameters(report?.effectiveParameters ?: params),
                                             currentAssetPath
                                         )
                                     }
@@ -305,34 +442,39 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    onOpenAsset = { asset: ImageAsset ->
-                        scope.launch {
+                    onOpenDemo = { kind ->
+                        if (!busy) scope.launch {
                             busy = true
+                            message = null
+                            previewJob?.cancel()
+                            previewVersion += 1
                             try {
-                                val image = withContext(Dispatchers.IO) { ImageLibraryStore.load(asset) }
-                                if (image != null) {
-                                    currentAssetPath = asset.imagePath
-                                    source = image
-                                    mode = ProcessingMode.ENHANCE
-                                    params = ProcessParameters()
-                                    val processed = withContext(Dispatchers.Default) {
-                                        ImageProcessor.process(image, mode, ProcessParameters())
-                                    }
-                                    result = processed.image
-                                    report = processed.report
-                                    viewMode = ImageViewMode.RESULT
-                                    screen = AppScreen.EDITOR
-                                    message = "已从图片库打开原图，并自动生成增强预览。"
-                                } else {
-                                    message = "图片文件已不存在或无法读取。"
+                                val (demo, processed) = withContext(Dispatchers.Default) {
+                                    val sample = DemoCases.create(kind)
+                                    sample to ImageProcessor.process(sample.degraded, kind.mode, ProcessParameters())
                                 }
+                                clearQualityReference()
+                                currentAssetPath = null
+                                source = demo.degraded
+                                mode = kind.mode
+                                params = ProcessParameters()
+                                result = processed.image
+                                report = processed.report
+                                qualityReference = demo.reference
+                                qualityReferenceName = "内置清晰参考图"
+                                viewMode = ImageViewMode.RESULT
+                                split = .5f
+                                screen = AppScreen.EDITOR
+                                refreshQuality(demo.reference, demo.degraded, processed.image)
                             } catch (error: Exception) {
-                                message = error.message ?: "无法打开图片。"
+                                message = error.message ?: "测试图片打开失败"
                             } finally {
                                 busy = false
                             }
                         }
                     },
+                    onOpenAsset = { asset -> openLibraryAsset(asset, ProcessingMode.ENHANCE) },
+                    onOpenAssetInMode = { asset, target -> openLibraryAsset(asset, target) },
                     onDeleteAsset = { asset ->
                         scope.launch {
                             withContext(Dispatchers.IO) { ImageLibraryStore.delete(this@MainActivity, asset) }
@@ -352,6 +494,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 val pair = withContext(Dispatchers.IO) { HistoryStore.load(item) }
                                 if (pair != null) {
+                                    clearQualityReference()
                                     currentAssetPath = item.originalPath
                                     source = pair.first
                                     result = pair.second
@@ -462,3 +605,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
